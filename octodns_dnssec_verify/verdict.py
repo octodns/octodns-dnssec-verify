@@ -25,8 +25,6 @@ from .validate import (
     FORBIDDEN_ALGORITHM,
     INSECURE,
     INVALID,
-    MAX_KEYS,
-    MAX_SIGNATURES,
     NO_DS,
     NO_MATCHING_KEY,
     NO_USABLE_DS,
@@ -101,10 +99,10 @@ NOT_DELEGATED = 'not-delegated'
 #: There's no DS record to publish.
 NO_CANDIDATES = 'no-candidates'
 #: A server's SOA record has no valid and current signature by a key with the
-#: DS record's own algorithm (RFC 4035 section 2.2). PENDING has what's in the
-#: way of the DS record that the least is, so with this one no algorithm is known
-#: to do for every server. With ``no-matching-key`` no key is known to sign the
-#: DNSKEY records of every server.
+#: DS record's own algorithm (RFC 4035 section 2.2). For PENDING that's about
+#: the DS record that the least is in the way of, :attr:`Verdict.closest`, as is
+#: ``no-matching-key``: its key isn't known to sign the DNSKEY records of every
+#: server. Another key or algorithm may, with more in the way otherwise.
 ALGORITHM_NOT_SIGNED = 'algorithm-not-signed'
 #: A signature the DS record needs expires soon, see
 #: :data:`~octodns_dnssec_verify.checks.SIGNATURE_EXPIRY_WARNING`.
@@ -161,6 +159,11 @@ class Verdict:
     reasons: tuple[str, ...] = ()
     #: The findings that have more about it, most severe first.
     findings: tuple[Finding, ...] = ()
+    #: For :data:`PENDING`, the DS record that the reasons are about, a SHA-256
+    #: one for one of the zone's keys: the one that the least is in the way of.
+    #: They may differ for others. None when there are no reasons, or when no
+    #: key is known to sign the DNSKEY records.
+    closest: DsFacts | None = None
 
 
 @dataclass(frozen=True)
@@ -283,37 +286,56 @@ def _coverage_reasons(facts, pairs):
 
 
 def _ds_keys(facts):
-    '''
-    The keys to try a DS record for, the usable ones that sign some server's
-    DNSKEY records, those that do on the most servers first.
-
-    One that works has to on every server. On each of them there are at most
-    MAX_SIGNATURES * MAX_KEYS that are known to, so leaving out what's beyond
-    that never leaves out one that works.
-    '''
+    # the keys to try a DS record for, the usable ones that sign some server's
+    # DNSKEY records, each after the number of servers where it doesn't
+    signed = [server for server in facts.servers if server.signed]
     count = Counter(
         key
-        for server in facts.servers
-        if server.signed
+        for server in signed
         for key in set(server.keys)
         if signed_by(server.dnskey_signatures, [key]) == VALID
     )
-    keys = sorted(count, key=lambda key: (-count[key], key.rdata))
-    return keys[: MAX_SIGNATURES * MAX_KEYS]
+    return sorted(
+        ((len(signed) - n, key) for key, n in count.items()),
+        key=lambda found: (found[0], found[1].rdata),
+    )
 
 
-def _ds_blockers(facts):
-    # what's in the way of the DS record that the least is, as first_ds has it
+def _closest_ds(facts):
+    '''
+    The DS record that the least is in the way of, among those for the keys
+    that a zone has.
+
+    Every server has no more than MAX_SIGNATURES * MAX_KEYS keys that are known
+    to sign its DNSKEY records, so that's how many there are at worst for each
+    of them. What takes the most, one server's keys with what another one
+    answers, is only looked at once for each algorithm.
+
+    :return: The DS record, None when no key signs, and what's in the way as
+             :func:`first_ds` has it, but for which of the DS records with the
+             same algorithm it names.
+    :rtype: tuple[DsFacts or None, tuple[Blocker, ...]]
+    '''
     pairs = _with_keys_of_others(facts)
-    best = None
-    for key in _ds_keys(facts):
-        found = tuple(_blockers(with_ds_for(facts, key), pairs))
-        if best is None or len(found) < len(best):
-            best = found
-        if not best:
+    by_algorithm = {}
+    closest = best = None
+    for not_signed, key in _ds_keys(facts):
+        # there's at least one for each of those servers
+        if best is not None and not_signed >= len(best):
             break
-    # without any key it's what's in the way whichever it is
-    return tuple(_blockers(facts, pairs)) if best is None else best
+        trial = with_ds_for(facts, key)
+        (ds,) = trial.ds
+        if key.algorithm not in by_algorithm:
+            by_algorithm[key.algorithm] = tuple(
+                _keys_blockers(trial, pairs, trial.ds)
+            )
+        found = (*_blockers(trial), *by_algorithm[key.algorithm])
+        if best is None or len(found) < len(best):
+            closest, best = ds, found
+    if best is None:
+        # it's what's in the way whichever it is
+        best = (*_blockers(facts), *_keys_blockers(facts, pairs, ()))
+    return closest, best
 
 
 def _pending_reason(blocker):
@@ -341,10 +363,10 @@ def _pending_reason(blocker):
     }.get(blocker.reason, blocker.reason)
 
 
-def _pending_reasons(facts, findings):
+def _pending_reasons(facts, findings, blockers):
     # There are none exactly when there's a DS record that first_ds has nothing
-    # against. Whatever's added here is only to say more about what is.
-    blockers = _ds_blockers(facts)
+    # against, blockers are the ones of the closest. Whatever's added here is
+    # only to say more about them.
     if not blockers:
         return
     for blocker in blockers:
@@ -375,7 +397,7 @@ def _unverified_reasons(facts):
     yield from _coverage_reasons(facts, _with_keys_of_others(facts))
 
 
-def _status(facts, findings):
+def _status(facts):
     if facts.observation.not_delegated is not None:
         return UNDELEGATED, (DS_WITHOUT_DELEGATION,) if facts.ds else ()
     checked = _checked(facts)
@@ -391,7 +413,7 @@ def _status(facts, findings):
         if facts.ds:
             return INSECURE, (NO_USABLE_DS,)
         if any(server.signed for server in checked):
-            return PENDING, _pending_reasons(facts, findings)
+            return PENDING, ()
         return INSECURE, (NO_DS,)
     reasons = tuple(_unverified_reasons(facts))
     if reasons:
@@ -420,7 +442,12 @@ def judge(facts, findings):
     # A finding that's a problem always makes it BROKEN. With UNDELEGATED first
     # that relies on observe, which has no servers for a zone that isn't
     # delegated, so there are none to find a problem on.
-    status, reasons = _status(facts, findings)
+    status, reasons = _status(facts)
+    closest = None
+    if status == PENDING:
+        ds, blockers = _closest_ds(facts)
+        reasons = _pending_reasons(facts, findings, blockers)
+        closest = ds if blockers else None
     # each of them once, in order
     reasons = tuple(dict.fromkeys(reasons))
     if status == BROKEN:
@@ -434,7 +461,7 @@ def judge(facts, findings):
         for reason in reasons:
             ids.update(_REASON_CHECKS.get(reason, _CHAIN_CHECKS))
         found = tuple(f for f in findings if f.check in ids)
-    return Verdict(status, reasons, found)
+    return Verdict(status, reasons, found, closest)
 
 
 def _signature_blocker(signatures, keys, now, missing):
@@ -485,9 +512,13 @@ def _candidate_problem(ds):
     return SHA1_DIGEST if ds.rdata.digest_type == 1 else ds.problem
 
 
+def _suitable(trial):
+    return [ds for ds in trial.ds if _candidate_problem(ds) is None]
+
+
 def _keys_blockers(trial, pairs, suitable):
-    # what's in the way when resolvers use the keys of one server for what
-    # another one answers
+    # What's in the way when resolvers use the keys of one server for what
+    # another one answers. Of the DS records only their algorithms matter.
     now = trial.now
     not_shared = list(_keys_not_shared(pairs))
     for server, other, reason in not_shared:
@@ -507,8 +538,9 @@ def _keys_blockers(trial, pairs, suitable):
                 yield Blocker(reason, ds, server, other)
 
 
-def _blockers(trial, pairs):
-    # trial is the zone with the candidates, pairs its _with_keys_of_others
+def _blockers(trial):
+    # What's in the way but for _keys_blockers. Trial is the zone with the
+    # candidates.
     observation = trial.observation
     if observation.not_delegated is not None:
         yield Blocker(NOT_DELEGATED)
@@ -520,13 +552,11 @@ def _blockers(trial, pairs):
         yield Blocker(SHARED_DELEGATION)
     if not trial.ds:
         yield Blocker(NO_CANDIDATES)
-    suitable = []
     for ds in trial.ds:
         problem = _candidate_problem(ds)
-        if problem is None:
-            suitable.append(ds)
-        else:
+        if problem is not None:
             yield Blocker(problem, ds)
+    suitable = _suitable(trial)
     for server in trial.servers:
         if server.signed:
             found = [
@@ -543,7 +573,6 @@ def _blockers(trial, pairs):
             server.dnskey_signatures + server.soa_signatures
         ) and CHECK_LIMIT not in {b.reason for b in found}:
             yield Blocker(CHECK_LIMIT, server=server)
-    yield from _keys_blockers(trial, pairs, suitable)
 
 
 def first_ds(facts, candidates):
@@ -571,7 +600,10 @@ def first_ds(facts, candidates):
     if facts.ds:
         return None
     trial = validate(facts.observation, candidates, facts.now)
-    blockers = tuple(_blockers(trial, _with_keys_of_others(trial)))
+    blockers = (
+        *_blockers(trial),
+        *_keys_blockers(trial, _with_keys_of_others(trial), _suitable(trial)),
+    )
     if facts.ds is None:
         blockers = (Blocker(DS_UNKNOWN), *blockers)
     return FirstDs(trial.ds, blockers)

@@ -281,7 +281,7 @@ def _scopes(facts):
 def _either(facts):
     # what's so of the zone, by the names in texts.EITHER
     problems = {ds.problem for ds in facts.ds or ()}
-    # what a server fails for that another DS record can make up for
+    # what a server fails for that depends on the DS record
     of_ds = {
         server.any_digest.reason
         for server in facts.servers
@@ -292,8 +292,8 @@ def _either(facts):
         'as_meant': all(
             s.dnskey is not None and not s.dnskey.rrset for s in unsigned
         ),
+        'digest_unchecked': bool(of_ds) and UNKNOWN_DIGEST_TYPE in problems,
         'no_check': FORBIDDEN_ALGORITHM in problems,
-        'or_accept': bool(of_ds) and UNKNOWN_DIGEST_TYPE in problems,
         'provider_shows': any(server.signed for server in facts.servers),
         'use_13': facts.ds == (),
         'use_sha256': facts.ds is not None,

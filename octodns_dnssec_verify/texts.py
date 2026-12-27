@@ -393,12 +393,13 @@ EITHER = {
     ),
     # no DS record is known not to work on some server
     'none_fails': ('', ', and none is known not to'),
-    # a DS record of another digest type can make up for what fails
-    'or_accept': (
+    # there's a DS record of another digest type, what that means for the ones
+    # that use it isn't known
+    'digest_unchecked': (
         '',
         ' The [[parent]] also has a [[ds]] with a [[digest]] type that can\'t '
-        'be checked on this computer. Resolvers that support that type may '
-        'accept the zone.',
+        'be checked on this computer, so this doesn\'t cover resolvers that '
+        'support that type.',
     ),
     # the parent is known to have no DS records
     'use_13': (
@@ -443,10 +444,10 @@ VERDICTS = {
     (UNDELEGATED, DS_WITHOUT_DELEGATION): 'The [[parent]] has a [[ds]] for '
     'the zone but no [[ns]], so resolvers can\'t find its nameservers.',
     (BROKEN, FAILS_ON_ALL): f'{REJECT_CHECKED}, so <<zone_doesnt_work>> for '
-    'people who use those resolvers.<<or_accept>>',
+    'people who use those resolvers.<<digest_unchecked>>',
     (BROKEN, FAILS_ON_SOME): '[[validating]] reject the zone\'s answers from '
     'at least one of its nameservers, so the zone can fail some of the time '
-    'for people who use those resolvers.<<or_accept>>',
+    'for people who use those resolvers.<<digest_unchecked>>',
     (BROKEN, STRONGEST_FAILS): 'Some [[validating]] only use the [[dss]] with '
     'the strongest [[digest]] type. They reject the zone\'s answers from at '
     'least one of its nameservers, so the zone can fail for people who use '
@@ -748,7 +749,7 @@ FINDINGS = {
     ('chain', FAILS): (
         'The [[chain]] from the [[parent]] to the zone is broken on at least '
         'one nameserver.',
-        f'{REJECT_THERE}<<or_accept>>',
+        f'{REJECT_THERE}<<digest_unchecked>>',
     ),
     ('chain', FAILS_STRONGEST): (
         'The [[chain]] from the [[parent]] to the zone is broken for some '
@@ -782,7 +783,7 @@ FINDINGS = {
         'At least one nameserver has no correct [[signature]] over the '
         'zone\'s [[dnskeys]] by a key that resolvers accept for this.',
         _by_check(
-            f'{REJECT_THERE}<<or_accept>>',
+            f'{REJECT_THERE}<<digest_unchecked>>',
             'If the zone\'s keys just changed, this can pass by itself. If it '
             'doesn\'t, contact your DNS provider.',
         ),
@@ -857,7 +858,7 @@ FINDINGS = {
         'At least one nameserver has records without a [[signature]] that\'s '
         'valid now by a key that resolvers accept for this.',
         _by_check(
-            f'{REJECT_THERE}<<or_accept>>',
+            REJECT_THERE,
             'Make sure that this computer\'s clock is right first. DNS '
             'providers normally renew signatures before they expire, so if it '
             'is, contact yours.',

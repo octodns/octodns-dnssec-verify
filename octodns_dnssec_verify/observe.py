@@ -170,7 +170,9 @@ class ZoneObservation:
     #: some or all of them failed, or it has none. Those that are known, from
     #: the lookup or the parent's glue, are in :attr:`servers` all the same.
     #: May quote DNS answers, escape it before showing it.
-    nameserver_errors: Mapping[dns.name.Name, str] = field(default_factory=dict)
+    nameserver_errors: Mapping[dns.name.Name, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
     #: Whether anything wasn't checked because the zone's time ran out.
     budget_exhausted: bool = False
 

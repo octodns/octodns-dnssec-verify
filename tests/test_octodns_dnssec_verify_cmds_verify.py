@@ -16,6 +16,7 @@ from logging import (
 from os import close, environ, pipe
 from os.path import join
 from pathlib import Path
+from re import findall
 from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
@@ -36,6 +37,7 @@ from observations import DAY, INCEPTION, NOW, answer, signed_server
 
 from octodns.yaml import safe_load
 
+from octodns_dnssec_verify import texts
 from octodns_dnssec_verify.cmds.verify import main
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
 from octodns_dnssec_verify.observe import ZoneObservation
@@ -261,6 +263,30 @@ class TestOutput(CommandTestCase):
                 for line in block.split('```')[0].splitlines():
                     if line.strip() != '...':
                         self.assertIn(line, known)
+
+    def test_readme_codes(self):
+        # it has all codes that scripts can go by
+        readme = (HERE.parent / 'README.md').read_text()
+        _, reasons = readme.split('`reasons` has any of the following: ')
+        self.assertEqual(
+            sorted(
+                {
+                    *texts.VERDICT_REASONS,
+                    *(reason for _, reason in texts.VERDICTS if reason),
+                }
+            ),
+            findall('`(.*?)`', reasons.splitlines()[0]),
+        )
+        _, table = readme.split("| `check` | What it's about | `code` |\n")
+        found = set()
+        for line in table.split('\n\n')[0].splitlines()[1:]:
+            _, check, _, codes, _ = line.split('|')
+            (check,) = findall('`(.*?)`', check)
+            found |= {(check, code) for code in findall('`(.*?)`', codes)}
+        self.assertEqual(set(texts.FINDINGS), found)
+        # and all statuses
+        for status, title in texts.STATUSES.items():
+            self.assertIn(f'| {title} | `{status}` |', readme)
 
 
 class TestZones(CommandTestCase):

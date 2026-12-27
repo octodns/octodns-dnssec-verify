@@ -279,6 +279,14 @@ def _pending_reasons(facts, findings):
         fine = _DS_NEEDS.get(finding.check)
         if fine is not None and finding.code not in fine:
             yield finding.check
+    if any(
+        signed_by(signatures, server.keys) != VALID
+        for server in facts.servers
+        if server.signed
+        for signatures in (server.dnskey_signatures, server.soa_signatures)
+    ):
+        # its code may be about others that are only left over
+        yield 'signature-validity'
     if _algorithm_not_signed(facts):
         yield ALGORITHM_NOT_SIGNED
     if any(_limited(server) for server in facts.servers):

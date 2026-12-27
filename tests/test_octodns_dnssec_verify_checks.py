@@ -543,6 +543,67 @@ class TestParentDsKeys(ChecksTestCase):
                 SKIPPED, SOME_UNDECIDED, check, [WORKS, UNVERIFIABLE]
             )
 
+    def test_known_to_fail(self):
+        # what's known to fail matters more than what isn't known
+        a, b, zsk = make_key(), make_key(), make_key(flags=256)
+        first = signed_server((a, zsk), (a,), (zsk,))
+        second = signed_server((b, zsk), (b,), (zsk,), name=NS2)
+        ds_a = ds_for(ZONE, a)
+        with self.cant_check(a):
+            check = self.keys(first, parent_ds=(ds_a,))
+            self.assert_finding(SKIPPED, CANT_TELL, check, [UNVERIFIABLE])
+            found, _ = self.run_checks(first, second, parent_ds=(ds_a,))
+        check = found['parent-ds-keys']
+        self.assert_finding(PROBLEM, SOME_DONT_WORK, check, [UNVERIFIABLE])
+        self.assertEqual(
+            [(NS1, UNVERIFIABLE), (NS2, NO_MATCHING_KEY)],
+            [
+                (f.server.observation.name, f.reason)
+                for f in check.details[0].failing
+            ],
+        )
+        self.assert_finding(PROBLEM, FAILS, found['chain'])
+        # next to one that can't be computed
+        check = self.keys(parent_ds=(GOST_DS, OTHER_DS))
+        self.assert_finding(
+            PROBLEM,
+            SOME_DONT_WORK,
+            check,
+            [UNKNOWN_DIGEST_TYPE, NO_MATCHING_KEY],
+        )
+
+    def test_keyless(self):
+        # one that answers that there are no keys, not one that doesn't answer
+        found, facts = self.run_checks(good(), unsigned(name=NS2))
+        check = found['parent-ds-keys']
+        self.assert_finding(PROBLEM, SOME_DONT_WORK, check, [WORKS_ON_SOME])
+        self.assertEqual(
+            [(facts.servers[1], NO_DNSKEY)],
+            [(f.server, f.reason) for f in check.details[0].failing],
+        )
+        self.assert_finding(PROBLEM, FAILS, found['chain'])
+        check = self.keys(good(), failed(NO_ANSWER, name=NS2))
+        self.assert_finding(PASSED, ALL_WORK, check, [WORKS])
+        check = self.keys(unsigned())
+        self.assert_finding(PROBLEM, NONE_WORK, check, [NO_DNSKEY])
+
+    def test_no_sep_unchecked(self):
+        # it's known on the first server that the key doesn't have the flag,
+        # whether it signs on the second one isn't, that signature comes last
+        keys = [make_key() for _ in range(MAX_SIGNATURES)]
+        zsk = make_key(flags=256)
+        first = signed_server((zsk,), (zsk,), (zsk,))
+        second = signed_server((*keys, zsk), (*keys, zsk), (zsk,), name=NS2)
+        check = self.keys(first, second, parent_ds=(ds_for(ZONE, zsk),))
+        self.assert_finding(WARNING, NO_SEP, check, [WORKS_ON_SOME])
+        self.assertEqual(
+            [(NS2, NOT_CHECKED)],
+            [
+                (f.server.observation.name, f.reason)
+                for f in check.details[0].failing
+            ],
+        )
+
     def test_doesnt_sign(self):
         a, b, zsk = make_key(), make_key(), make_key(flags=256)
         observed = signed_server((a, b, zsk), (a,), (zsk,))
@@ -1033,7 +1094,30 @@ class TestSignatures(ChecksTestCase):
         )
         self.assert_finding(SKIPPED, CANT_TELL, found['chain'])
         self.assert_finding(PASSED, VALID, found['soa-signature'])
-        # one that's known to fail matters more
+        # what's known matters more
+        for expiration, code in (
+            (NOW + DAY, EXPIRES_SOON),
+            (EXPIRATION, LEFTOVER),
+        ):
+            with patch('observations.EXPIRATION', expiration):
+                second = signed_server((ksk, z1), (ksk,), (z1,), name=NS2)
+            if code == LEFTOVER:
+                old = signed_server((ksk, z1), (ksk,), (z1,), (z1,))
+                second = replace(
+                    second,
+                    soa=Answer(
+                        second.soa.rrset, second.soa.rrsig.union(old.soa.rrsig)
+                    ),
+                )
+            with self.cant_check(z2):
+                found, _ = self.run_checks(
+                    signed_server(
+                        (ksk, z1, z2), (ksk,), (z1, z2), expired=(z1,)
+                    ),
+                    second,
+                    parent_ds=(ds_for(ZONE, ksk),),
+                )
+            self.assert_finding(WARNING, code, found['signature-validity'])
         with self.cant_check(z2):
             found, _ = self.run_checks(
                 signed_server(

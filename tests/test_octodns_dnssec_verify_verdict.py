@@ -52,7 +52,7 @@ from oracle import SECURE as ORACLE_SECURE
 from oracle import look
 
 from octodns_dnssec_verify import verdict as verdict_module
-from octodns_dnssec_verify.checks import PROBLEM, SHA1_DIGEST
+from octodns_dnssec_verify.checks import LEFTOVER, PROBLEM, SHA1_DIGEST
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
 from octodns_dnssec_verify.observe import (
     LAME,
@@ -220,7 +220,11 @@ class TestVerdict(TestCase):
     def test_keys_not_shared_same_tag(self):
         # what the other one serves in place of the key has its key tag and
         # algorithm, it isn't that key
-        ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        ksk, z1 = make_key(), make_key(flags=256)
+        # not by chance with that key tag as well
+        z2 = z1
+        while dns.dnssec.key_id(z2[1]) == dns.dnssec.key_id(z1[1]):
+            z2 = make_key(flags=256)
         ds = ds_for(ZONE, ksk)
         lookalikes = [(None, key) for key in lookalike_keys(z1, 4)]
         first = signed_server((ksk, z1), (ksk,), (z1,))
@@ -688,7 +692,14 @@ class TestFirstDs(TestCase):
         real = dns.dnssec.validate_rrsig
 
         def validate_rrsig(rrset_, rrsig, keys, **kwargs):
-            if rrsig.key_tag == dns.dnssec.key_id(z2[1]):
+            # just the current one over the SOA record with exactly that key,
+            # key tags aren't unique
+            ((rdata,),) = keys.values()
+            if (
+                rrset_.rdtype == dns.rdatatype.SOA
+                and rrsig.expiration > NOW
+                and rdata == z2[1]
+            ):
                 raise dns.dnssec.UnsupportedAlgorithm()
             return real(rrset_, rrsig, keys, **kwargs)
 
@@ -696,6 +707,23 @@ class TestFirstDs(TestCase):
             found = look_up(
                 observed, parent_ds=(), candidates=(ds_for(ZONE, ksk),)
             )
+            # what that finding says is about the other one's signature that's
+            # left over, it's still in the way
+            second = signed_server((ksk, z1), (ksk,), (z1,), name=NS2)
+            old = signed_server((ksk, z1), (ksk,), (z1,), (z1,))
+            second = replace(
+                second,
+                soa=Answer(
+                    second.soa.rrset, second.soa.rrsig.union(old.soa.rrsig)
+                ),
+            )
+            mixed = look_up(observed, second, parent_ds=())
+        validity = next(
+            f for f in mixed.findings if f.check == 'signature-validity'
+        )
+        self.assertEqual(LEFTOVER, validity.code)
+        self.assertIn('signature-validity', mixed.verdict.reasons)
+        self.assertIn(validity, mixed.verdict.findings)
         self.assertEqual(
             [SIGNATURE_UNVERIFIABLE],
             [b.reason for b in found.first_ds.blockers],

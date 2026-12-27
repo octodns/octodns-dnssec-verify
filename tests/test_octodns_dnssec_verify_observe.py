@@ -310,11 +310,11 @@ class TestObserve(ObserveTestCase):
             observe(ZONE, 'nope')
 
     def test_server_problems(self):
-        # without authority, authoritative but SERVFAIL, and answering the SOA
-        # query and then nothing
+        # with the records but without authority, authoritative but SERVFAIL,
+        # and answering the SOA query and then nothing
         replies = {
             **delegated({NS1: [ADDR1, ADDR1_6], NS2: [ADDR2]}),
-            **signed_server(ADDR1, aa=False, rcode=dns.rcode.REFUSED),
+            **signed_server(ADDR1, aa=False),
             **signed_server(ADDR1_6, rcode=dns.rcode.SERVFAIL),
             **{k: v for k, v in signed_server(ADDR2).items() if k[2] == 'SOA'},
         }
@@ -323,7 +323,7 @@ class TestObserve(ObserveTestCase):
             [
                 (
                     LAME,
-                    'answered the SOA query with REFUSED without authority, '
+                    'answered the SOA query with NOERROR without authority, '
                     'it doesn\'t serve the zone',
                 ),
                 (
@@ -756,9 +756,9 @@ class TestBudget(ObserveTestCase):
             self.assertEqual(exhausted, seen.budget_exhausted)
 
 
-class TestTypes(TestCase):
+class TestTypes(ObserveTestCase):
     def test_by_hand(self):
-        # they're made from little and can't be changed
+        # what can be left out, and that their fields can't be set
         server = ServerObservation(NS1, ADDR1)
         self.assertEqual(OK, server.status)
         self.assertTrue(server.in_parent)
@@ -772,3 +772,16 @@ class TestTypes(TestCase):
         ):
             with self.assertRaises(FrozenInstanceError):
                 setattr(thing, name, None)
+
+    def test_nameserver_errors_read_only(self):
+        for zone in (
+            # made by hand, as when the delegation isn't found
+            ZoneObservation(ZONE),
+            # nothing answers, neither for the delegation
+            self.observe({})[0],
+            # nor for its nameserver's addresses
+            self.observe(delegated({NS1: []}))[0],
+        ):
+            with self.assertRaises(TypeError):
+                zone.nameserver_errors[NS2] = 'changed'
+            self.assertNotIn(NS2, zone.nameserver_errors)

@@ -13,7 +13,7 @@ This repository contains the DNSSEC verification add-on module for octoDNS. It v
 
 ## Repository & Module Information
 
-- **Package**: [octodns_dnssec_verify/](octodns_dnssec_verify/). [lookup.py](octodns_dnssec_verify/lookup.py) finds a zone's delegation at its parent and its nameservers' addresses. It's the only module that uses octoDNS core's private API, each use is marked with `core private:`. [observe.py](octodns_dnssec_verify/observe.py) asks each of those nameservers for the zone's records, within a time budget, and returns what was seen as immutable results. [validate.py](octodns_dnssec_verify/validate.py) works out from those and the parent's DS records how validating resolvers see the zone, it makes no queries and has no text for users.
+- **Package**: [octodns_dnssec_verify/](octodns_dnssec_verify/). [lookup.py](octodns_dnssec_verify/lookup.py) finds a zone's delegation at its parent and its nameservers' addresses. It's the only module that uses octoDNS core's private API, each use is marked with `core private:`. [observe.py](octodns_dnssec_verify/observe.py) asks the delegation's nameservers, and those only in the zone's own NS records, for the zone's records, within a time budget, and returns what was seen as frozen dataclasses. [validate.py](octodns_dnssec_verify/validate.py) works out from those and the parent's DS records how validating resolvers see the zone, it makes no queries and has no text for users.
 - **Non-provider nature**: This module is not a DNS provider. It doesn't manage zones, plan changes, or apply records.
 
 ## Development & Testing

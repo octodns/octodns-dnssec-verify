@@ -862,6 +862,27 @@ class TestZoneDetails(TestCase):
                     len(not_text),
                 )
 
+    def test_same_in_two_sources(self):
+        # each source is told of, once
+        with self.manager(
+            {'*': {**ORG, 'sources': ['lister', 'more']}, '*.org.': ORG}
+        ) as (manager, _, _):
+            for id in ('lister', 'more'):
+                manager.providers[id].list_zones = lambda: [
+                    None,
+                    'one.org.',
+                    None,
+                ]
+            errors = self.errors(zone_details(manager))
+        told = 'lists None (NoneType), that isn\'t text, so it\'s no name of a zone'
+        self.assertEqual(
+            {
+                'None (NoneType)': f'The source "lister" {told}',
+                'None (NoneType) (2)': f'The source "more" {told}',
+            },
+            errors,
+        )
+
     def test_named(self):
         # one that has nothing to do with a dynamic one that's wrong
         zones = {

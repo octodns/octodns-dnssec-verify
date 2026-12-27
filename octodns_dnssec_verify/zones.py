@@ -135,8 +135,8 @@ class _Listed(object):
     def __init__(self, source):
         self.id = source.id
         # the names and what's wrong with them, by the names or, for ones that
-        # aren't text, by which object it is and what it's told as. Nothing else
-        # tells those apart, others can be told as the same.
+        # aren't text, by the source, which object it is and what it's told as.
+        # Others can be told as the same, and None is the same for all sources.
         self.invalid = {}
         self._source = source
         if hasattr(source, 'list_zones'):
@@ -151,7 +151,7 @@ class _Listed(object):
             except (IdnaError, ZoneError) as e:
                 key = name
                 if not isinstance(name, str):
-                    key = id(name), self._label(name)
+                    key = id(self), id(name), self._label(name)
                 self.invalid[key] = name, e
             else:
                 ret.append(name)
@@ -324,7 +324,7 @@ def each_zone_details(manager, names=()):
         for key, e in failed.items():
             name = key
             if not isinstance(key, str):
-                _, label = key
+                _, _, label = key
                 name = _not_taken(label, taken)
                 taken.add(name)
             ret.append((name, None, e))

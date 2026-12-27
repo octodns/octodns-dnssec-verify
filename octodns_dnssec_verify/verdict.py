@@ -56,8 +56,9 @@ BROKEN = 'broken'
 UNVERIFIED = 'unverified'
 #: It's signed, the parent has no DS records, so it isn't validated.
 PENDING = 'pending'
-#: Validators validate it, all of them and everywhere only when the verdict has
-#: no reasons.
+#: Validators that use DS records of any digest type validate it on every server
+#: that answered. Only without reasons does it say that every validator does on
+#: every nameserver.
 SECURE = 'secure'
 
 # Why, next to the reasons in validate and, for PENDING, the ids of checks.
@@ -336,9 +337,11 @@ def _status(facts, findings):
 
 def judge(facts, findings):
     '''
-    Sum up what's known of a zone. That a server fails comes before what isn't
-    known, and that before the rest. It's only :data:`SECURE` when it's known to
-    validate, what limits that is in the reasons.
+    Sum up what's known of a zone. That it isn't delegated comes first, then
+    that a server fails, then what isn't known, and then the rest. For
+    :data:`SECURE` it's known to validate on the servers that answered, for
+    validators that use DS records of any digest type. Only one without reasons
+    says that every validator validates it on every nameserver.
 
     :param facts: How validators see the zone.
     :type facts: ZoneFacts
@@ -348,6 +351,9 @@ def judge(facts, findings):
 
     :rtype: Verdict
     '''
+    # A finding that's a problem always makes it BROKEN. With UNDELEGATED first
+    # that relies on observe, which has no servers for a zone that isn't
+    # delegated, so there are none to find a problem on.
     status, reasons = _status(facts, findings)
     # each of them once, in order
     reasons = tuple(dict.fromkeys(reasons))

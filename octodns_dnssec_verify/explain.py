@@ -11,6 +11,9 @@ import dns.rdatatype
 
 from . import texts
 from .checks import (
+    DIGEST_MISMATCH,
+    KEY_MISMATCH,
+    NO_DNSKEY,
     NO_SEP,
     NONE_ANSWERED,
     NOT_ON_ALL,
@@ -19,7 +22,6 @@ from .checks import (
     SOME_FAILED,
     SOME_UNCHECKED,
     WORKS,
-    WORKS_ON_SOME,
     DsDetail,
     KeyDetail,
     NameserverDetail,
@@ -28,15 +30,22 @@ from .checks import (
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED
 from .provider import ProviderDetail, ProviderKeyDetail
-from .validate import FAILS, UNKNOWN, UNKNOWN_DIGEST_TYPE
+from .validate import (
+    FAILS,
+    NO_MATCHING_KEY,
+    NOT_CHECKED,
+    UNKNOWN,
+    UNKNOWN_DIGEST_TYPE,
+    UNVERIFIABLE,
+)
 from .verdict import INCOMPLETE, KEYS_NOT_SHARED, SHARED_DELEGATION
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
 _EACH_RE = re.compile(r'<<(every|any) (\w+)>>')
 _SCOPE_RE = re.compile(r'<<(\w+)>>')
-_SEP_FLAG = 1
-# DS records with these are fine wherever else they weren't seen
-_KNOWN_TO_WORK = (WORKS, NO_SEP, WORKS_ON_SOME)
+# what a DS record is on a server where it works, and where it may
+_WORKS = {WORKS, NO_SEP}
+_MAY_WORK = {NOT_CHECKED, UNVERIFIABLE}
 # more of an error than this doesn't help anyone
 _MAX_ERROR = 300
 
@@ -294,6 +303,10 @@ class _Writer:
         template = _SCOPE_RE.sub(scope, template)
         return _TERM_RE.sub(term, template).format(**values)
 
+    def all_known(self, scope):
+        # that there are no others that it isn't known of, nor any left out
+        return self._scopes[scope] == 0
+
     def servers(self, observations, others=()):
         # by name with their addresses, those of a family that can't be reached
         # aren't worth listing each time. Others are names without any.
@@ -358,51 +371,63 @@ def _unseen(facts):
     ], list(facts.observation.nameserver_errors)
 
 
-def _ds_details(writer, finding, facts):
-    unseen = _unseen(facts) if finding.check == 'parent-ds-keys' else ()
-    for detail in finding.details:
-        keys = [match.key for match in detail.matches]
+def _ds_state(writer, detail):
+    # what a DS record is going by all servers whose keys were seen
+    reasons = {server.reason for server in detail.servers}
+    if reasons <= _WORKS:
+        return texts.DS_WORKS
+    if reasons & _WORKS:
+        if reasons <= _WORKS | _MAY_WORK:
+            return texts.DS_KNOWN_ON_SOME
+        return texts.DS_WORKS_ON_SOME
+    if reasons & _MAY_WORK:
+        return texts.DS_MAY_WORK
+    if reasons <= {NO_MATCHING_KEY, NO_DNSKEY}:
+        return texts.DS_NO_KEY
+    # another server can have another key with the same tag
+    if reasons <= {DIGEST_MISMATCH, KEY_MISMATCH} and writer.all_known('keys'):
+        return texts.DS_WRONG
+    return texts.DS_FAILS
+
+
+def _ds_on_servers(writer, detail):
+    # the same reason can be about other keys on other servers
+    for (reason, keys), servers in _grouped(
+        ((s.reason, s.keys), s.server.observation) for s in detail.servers
+    ):
         values = {}
         if keys:
-            values['servers'] = writer.servers(
-                [match.server for match in detail.matches]
-            )
-            algorithms = sorted({key.algorithm for key in keys})
             values['keys'] = _tags(keys)
             values['key_algorithm'] = _join(
-                [_number(a, texts.ALGORITHMS) for a in algorithms]
+                [
+                    _number(algorithm, texts.ALGORITHMS)
+                    for algorithm in sorted({key.algorithm for key in keys})
+                ]
             )
-            problems = dict.fromkeys(k.problem for k in keys if k.problem)
-            if problems:
-                values['problem'] = _join(
-                    [writer.key_problem(problem) for problem in problems]
-                )
+        problems = sorted({key.problem for key in keys if key.problem})
+        if problems:
+            values['problem'] = _join([writer.key_problem(p) for p in problems])
+        yield writer.ds(
+            _lookup(texts.DS_ON_SERVERS, reason),
+            detail.ds,
+            servers=writer.servers(servers),
+            **values,
+        )
+
+
+def _ds_details(writer, finding, facts):
+    unseen = _unseen(facts)
+    for detail in finding.details:
+        if not detail.servers:
+            # it's not about where it is
+            yield writer.ds(_lookup(texts.DS_REASONS, detail.reason), detail.ds)
+            continue
         # all of it in one line, there can be others like it for other records
         text = [
-            writer.ds(
-                _lookup(texts.DS_REASONS, detail.reason), detail.ds, **values
-            )
+            writer.ds(_ds_state(writer, detail), detail.ds),
+            *_ds_on_servers(writer, detail),
         ]
-        if detail.reason == WORKS_ON_SOME and not any(
-            key.flags & _SEP_FLAG for key in keys
-        ):
-            text.append(writer.write(texts.WITHOUT_SEP))
-        for reason, servers in _grouped(
-            (f.reason, f.server.observation) for f in detail.failing
-        ):
-            # the first sentences have them when it's about keys that they serve
-            if reason != detail.reason or not keys:
-                text.append(
-                    writer.write(
-                        _lookup(texts.DS_ON_SERVERS, reason),
-                        servers=writer.servers(servers),
-                    )
-                )
-        if (
-            any(unseen)
-            and detail.ds.problem is None
-            and detail.reason not in _KNOWN_TO_WORK
-        ):
+        if any(unseen):
             text.append(
                 writer.write(texts.DS_UNSEEN, servers=writer.servers(*unseen))
             )

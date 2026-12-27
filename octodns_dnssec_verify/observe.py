@@ -40,8 +40,8 @@ log = getLogger('DnssecVerify')
 ZONE_BUDGET = 60
 
 # How many nameservers to ask for one zone, counting those of its delegation,
-# which always are. Each one's NS records can name more, without end when they're made up as
-# they're asked for. The root and the largest TLDs have 13.
+# which always are. Each one's NS records can name more, without end when
+# they're made up as they're asked for. The root and the largest TLDs have 13.
 MAX_NAMESERVERS = 32
 
 # What came of asking a nameserver at one of its addresses.

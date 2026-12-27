@@ -17,6 +17,7 @@ import dns.rdatatype
 import dns.resolver
 import dns.rrset
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
+from cryptography.utils import CryptographyDeprecationWarning
 
 with warnings.catch_warnings():
     # it refers to deprecated parts of cryptography
@@ -247,14 +248,32 @@ _NEW_PRIVATE_KEY = {
 }
 
 
+@contextmanager
+def _without_dsa_warnings():
+    # dnspython before 2.4 looks at cryptography's deprecated DSA classes each
+    # time it makes a DNSKEY or signs, not only as it's imported. Nothing here
+    # uses DSA.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', CryptographyDeprecationWarning)
+        yield
+
+
+def make_dnskey(private_key, algorithm=13, flags=257):
+    '''
+    The DNSKEY rdata for a private key.
+    '''
+    with _without_dsa_warnings():
+        return dns.dnssec.make_dnskey(
+            private_key.public_key(), algorithm, flags
+        )
+
+
 def _new_key(algorithm, flags):
     if algorithm in _NEW_PRIVATE_KEY:
         private = _NEW_PRIVATE_KEY[algorithm]()
     else:
         private = rsa.generate_private_key(public_exponent=65537, key_size=1024)
-    return private, dns.dnssec.make_dnskey(
-        private.public_key(), algorithm, flags
-    )
+    return private, make_dnskey(private, algorithm, flags)
 
 
 # Tests mostly rely on key tags telling keys apart, and they needn't. With
@@ -285,15 +304,18 @@ def make_key(algorithm=13, flags=257):
 def colliding_keys():
     '''
     Two key signing keys with the same algorithm and key tag. RFC 4034
-    appendix B allows that, a few hundred keys find a pair.
+    appendix B allows that, a few hundred keys find a pair. No key from
+    :func:`make_key` has that key tag.
     '''
     seen = {}
     while True:
         new = _new_key(13, 257)
         tag = dns.dnssec.key_id(new[1])
         if tag in seen:
+            _USED_KEY_TAGS.add(tag)
             return seen[tag], new
-        seen[tag] = new
+        if tag not in _USED_KEY_TAGS:
+            seen[tag] = new
 
 
 def lookalike_keys(key, count):
@@ -325,15 +347,17 @@ def ds_for(zone_name, key, digest_type=2):
     ).to_text()
 
 
-def sign(rrset_, key, inception, expiration):
+def sign(rrset_, key, inception, expiration, signer=None):
     '''
-    The text of the signature of an rrset by a key from :func:`make_key`.
+    The text of the signature of an rrset by a key from :func:`make_key`, with
+    the rrset's name as the signer's unless there's another one.
     '''
-    return dns.dnssec.sign(
-        rrset_,
-        key[0],
-        rrset_.name,
-        key[1],
-        inception=inception,
-        expiration=expiration,
-    ).to_text()
+    with _without_dsa_warnings():
+        return dns.dnssec.sign(
+            rrset_,
+            key[0],
+            signer or rrset_.name,
+            key[1],
+            inception=inception,
+            expiration=expiration,
+        ).to_text()

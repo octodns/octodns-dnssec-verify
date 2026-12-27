@@ -1,0 +1,860 @@
+TERMS[algorithm]
+    'algorithm'
+TERMS[bogus]
+    'bogus'
+TERMS[chain]
+    'chain of trust'
+TERMS[delegation]
+    'delegation'
+TERMS[digest]
+    'digest'
+TERMS[dnskey]
+    'DNSKEY record'
+TERMS[dnskeys]
+    'DNSKEY records'
+TERMS[ds]
+    'DS record'
+TERMS[dss]
+    'DS records'
+TERMS[ns]
+    'NS records'
+TERMS[parent]
+    'parent zone'
+TERMS[sep]
+    'SEP flag'
+TERMS[signature]
+    'signature'
+TERMS[signatures]
+    'signatures'
+TERMS[signed]
+    'signed'
+TERMS[soa]
+    'SOA record'
+TERMS[tag]
+    'key tag'
+TERMS[validating]
+    'validating resolvers'
+GLOSSARY[algorithm][0]
+    'Algorithm'
+GLOSSARY[algorithm][1]
+    'The method that a key signs with, given as a number. Algorithms 8 and 13 are common.'
+GLOSSARY[bogus][0]
+    'Bogus'
+GLOSSARY[bogus][1]
+    "What a validating resolver calls a zone whose signatures don't check out. It returns an error instead of the zone's answers, so the zone doesn't work for anyone who uses that resolver."
+GLOSSARY[chain][0]
+    'Chain of trust'
+GLOSSARY[chain][1]
+    "How a resolver gets from the parent zone to your records: the DS record vouches for one of your zone's keys, that key signs your zone's DNSKEY records, and those keys sign everything else."
+GLOSSARY[delegation][0]
+    'Delegation'
+GLOSSARY[delegation][1]
+    'The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.'
+GLOSSARY[digest][0]
+    'Digest'
+GLOSSARY[digest][1]
+    "A fingerprint of a key. A DS record holds the digest of the key that it's for, and its digest type says how it's computed."
+GLOSSARY[dnskey][0]
+    'DNSKEY record'
+GLOSSARY[dnskey][1]
+    "One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it."
+GLOSSARY[ds][0]
+    'DS record'
+GLOSSARY[ds][1]
+    'A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.'
+GLOSSARY[ns][0]
+    'NS records'
+GLOSSARY[ns][1]
+    "The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same."
+GLOSSARY[parent][0]
+    'Parent zone'
+GLOSSARY[parent][1]
+    'The zone one level up from yours. For example, the parent zone of example.com. is com.'
+GLOSSARY[sep][0]
+    'SEP flag'
+GLOSSARY[sep][1]
+    'A mark (Secure Entry Point) on the keys that DS records are meant to be for. Keys with it usually have the flags 257, others have 256.'
+GLOSSARY[signature][0]
+    'Signature'
+GLOSSARY[signature][1]
+    "An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it."
+GLOSSARY[soa][0]
+    'SOA record'
+GLOSSARY[soa][1]
+    "A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too."
+GLOSSARY[tag][0]
+    'Key tag'
+GLOSSARY[tag][1]
+    "A number that's computed from a key and used to refer to it."
+GLOSSARY[validating][0]
+    'Validating resolvers'
+GLOSSARY[validating][1]
+    "DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1."
+ALGORITHMS[1]
+    'RSA/MD5'
+ALGORITHMS[3]
+    'DSA/SHA-1'
+ALGORITHMS[5]
+    'RSA/SHA-1'
+ALGORITHMS[6]
+    'DSA-NSEC3-SHA1'
+ALGORITHMS[7]
+    'RSASHA1-NSEC3-SHA1'
+ALGORITHMS[8]
+    'RSA/SHA-256'
+ALGORITHMS[10]
+    'RSA/SHA-512'
+ALGORITHMS[12]
+    'GOST R 34.10-2001'
+ALGORITHMS[13]
+    'ECDSA P-256'
+ALGORITHMS[14]
+    'ECDSA P-384'
+ALGORITHMS[15]
+    'Ed25519'
+ALGORITHMS[16]
+    'Ed448'
+DIGEST_TYPES[1]
+    'SHA-1'
+DIGEST_TYPES[2]
+    'SHA-256'
+DIGEST_TYPES[3]
+    'GOST R 34.11-94'
+DIGEST_TYPES[4]
+    'SHA-384'
+STATUSES[broken]
+    'Broken'
+STATUSES[insecure]
+    'Not protected'
+STATUSES[pending]
+    'Not protected yet'
+STATUSES[secure]
+    'Secure'
+STATUSES[undelegated]
+    'Not delegated'
+STATUSES[unverified]
+    'Not verified'
+FINDING_STATUSES[info]
+    'Note'
+FINDING_STATUSES[ok]
+    'OK'
+FINDING_STATUSES[problem]
+    'Problem'
+FINDING_STATUSES[skipped]
+    'Not known'
+FINDING_STATUSES[warning]
+    'Warning'
+EACH[0]
+    '{which} nameserver'
+EACH[1]
+    '{which} address that was checked'
+EACH[2]
+    '{which} nameserver {those}'
+EACH[3]
+    '{which} address {those}'
+ON[0]
+    'on'
+ON[1]
+    'at'
+ON[2]
+    'on'
+ON[3]
+    'at'
+SCOPES[asked]
+    'that was asked'
+SCOPES[checked]
+    'that answered enough to tell'
+SCOPES[keys]
+    "that answered the query for the zone's keys"
+SCOPES[ns]
+    'that returned NS records'
+SCOPES[signed]
+    'that was seen serving the zone [[signed]]'
+BY_SCOPE[zone_is_signed][0]
+    'The zone is [[signed]]'
+BY_SCOPE[zone_is_signed][1]
+    'The zone is [[signed]] at every address that was checked'
+BY_SCOPE[zone_is_signed][2]
+    'At least one nameserver serves the zone [[signed]]'
+BY_SCOPE[zone_is_signed][3]
+    'At least one address serves the zone [[signed]]'
+BY_SCOPE[zone_isnt_signed][0]
+    "The zone isn't [[signed]]"
+BY_SCOPE[zone_isnt_signed][1]
+    "The zone isn't [[signed]] at any address that was checked"
+BY_SCOPE[zone_isnt_signed][2]
+    'No nameserver was seen serving the zone [[signed]]'
+BY_SCOPE[zone_isnt_signed][3]
+    'No nameserver was seen serving the zone [[signed]]'
+BY_SCOPE[some_signed][2]
+    "At least one nameserver serves the zone [[signed]], and at least one doesn't"
+BY_SCOPE[some_signed][3]
+    "At least one address serves the zone [[signed]], and at least one doesn't"
+BY_SCOPE[zone_doesnt_work][0]
+    "the zone doesn't work"
+BY_SCOPE[zone_doesnt_work][1]
+    "the zone doesn't work there"
+BY_SCOPE[zone_doesnt_work][2]
+    "the zone doesn't work there"
+BY_SCOPE[zone_doesnt_work][3]
+    "the zone doesn't work there"
+BY_SCOPE[none_answered][0]
+    "None of the zone's nameservers gave a usable answer"
+BY_SCOPE[none_answered][2]
+    'None of the nameservers that were asked gave a usable answer'
+BY_SCOPE[they_dont_work][0]
+    "Either they don't work, and then the zone doesn't either, or this computer can't reach them<<or_unusable>>."
+BY_SCOPE[they_dont_work][2]
+    "Either they don't work, or this computer can't reach them<<or_unusable>>. There can be others that do work."
+BY_SCOPE[none_serves][0]
+    "If that's what resolvers get from all of them, the zone doesn't work."
+BY_SCOPE[none_serves][2]
+    'There can be others that do serve it.'
+EITHER[keys_not_shared][0]
+    'Not every nameserver is known to serve the keys that the others sign with. Resolvers may keep the keys from one nameserver and use them for answers from another.'
+EITHER[keys_not_shared][1]
+    'Not every address is known to serve the keys that the others sign with. Resolvers may keep the keys from one address and use them for answers from another.'
+EITHER[keys_only_ask][0]
+    'When [[validating]] only ask one nameserver, they accept the zone <<from every checked>>'
+EITHER[keys_only_ask][1]
+    'When [[validating]] only ask one address of a nameserver, they accept the zone'
+EITHER[keys_only_ask][2]
+    'When [[validating]] only ask one address of a nameserver, they accept the zone <<from every checked>>'
+EITHER[keys_served][0]
+    "The [[dnskeys]] aren't the same <<on every signed>>."
+EITHER[keys_served][1]
+    "The [[dnskeys]] aren't the same at every address of the nameservers."
+EITHER[not_on_all][0]
+    'not in the NS records on every nameserver'
+EITHER[not_on_all][1]
+    'not in the NS records at every address of the nameservers'
+EITHER[one_unsigned][0]
+    "At least one nameserver doesn't serve the zone [[signed]]."
+EITHER[one_unsigned][1]
+    "At least one address doesn't serve the zone [[signed]]."
+EITHER[no_check][0]
+    "Resolvers don't check this as long as the [[parent]] has no [[ds]] that they use, so nothing fails because of it now."
+EITHER[no_check][1]
+    "Up-to-date resolvers don't check this as long as the [[parent]] has no [[ds]] that they use, so nothing fails for people who use those."
+EITHER[as_meant][0]
+    'A record or [[signature]] that a [[signed]] zone has is missing.'
+EITHER[as_meant][1]
+    "That's how a zone without DNSSEC is meant to be."
+EITHER[listed][0]
+    "one of the nameservers listed here where that's so"
+EITHER[listed][1]
+    'one of the nameservers listed here'
+EITHER[none_fails][0]
+    ''
+EITHER[none_fails][1]
+    ', and none is known not to'
+EITHER[digest_unchecked][0]
+    ''
+EITHER[digest_unchecked][1]
+    " The [[parent]] also has a [[ds]] with a [[digest]] type that can't be checked on this computer, so this doesn't cover resolvers that support that type."
+EITHER[use_13][0]
+    ''
+EITHER[use_13][1]
+    ' Ask your DNS provider whether it can sign with algorithm 13 (ECDSA P-256).'
+EITHER[use_sha256][0]
+    ''
+EITHER[use_sha256][1]
+    ' Use one with SHA-256 (digest type 2) instead.'
+EITHER[provider_shows][0]
+    "No [[ds]] was given to check, and it isn't known whether the zone is [[signed]]."
+EITHER[provider_shows][1]
+    'Your DNS provider shows the [[ds]] once it signs the zone.'
+EITHER[provider_shows][2]
+    'No [[ds]] was given to check. Your DNS provider shows it.'
+EITHER[signature_valid][0]
+    'Not every [[signature]] that a [[ds]] would depend on is known to be valid now and for a while.'
+EITHER[signature_valid][1]
+    'A [[signature]] that a [[ds]] would depend on has expired.'
+EITHER[signature_valid][2]
+    "A [[signature]] that a [[ds]] would depend on isn't valid yet."
+EITHER[signature_valid][3]
+    "A [[signature]] that a [[ds]] would depend on isn't valid now."
+EITHER[or_unusable][0]
+    ''
+EITHER[or_unusable][1]
+    ", or their answers couldn't be used"
+EITHER[nothing_else][0]
+    ''
+EITHER[nothing_else][1]
+    'Nothing else was found in the way. '
+VERDICTS[('undelegated', None)]
+    "The [[parent]] has no [[ns]] for the zone, so resolvers can't find its nameservers."
+VERDICTS[('undelegated', 'ds-without-delegation')]
+    "The [[parent]] has a [[ds]] for the zone but no [[ns]], so resolvers can't find its nameservers."
+VERDICTS[('broken', 'fails-on-all')]
+    "[[validating]] reject the zone's answers <<from every checked>>, so <<zone_doesnt_work>> for people who use those resolvers.<<digest_unchecked>>"
+VERDICTS[('broken', 'fails-on-some')]
+    "[[validating]] reject the zone's answers from at least one of its nameservers, so the zone can fail some of the time for people who use those resolvers.<<digest_unchecked>>"
+VERDICTS[('broken', 'strongest-fails')]
+    "Some [[validating]] only use the [[dss]] with the strongest [[digest]] type. They reject the zone's answers from at least one of its nameservers, so the zone can fail for people who use those resolvers."
+VERDICTS[('unverified', 'delegation-unknown')]
+    "The zone's [[delegation]] couldn't be looked up, so its nameservers weren't checked."
+VERDICTS[('unverified', 'ds-unknown')]
+    "The zone's [[dss]] couldn't be looked up in the [[parent]], so it isn't known whether resolvers check the zone's [[signatures]]."
+VERDICTS[('unverified', 'not-answered')]
+    "There aren't enough answers from the zone's nameservers to tell how it's set up."
+VERDICTS[('unverified', 'ds-digest-type')]
+    "The [[parent]] has a [[ds]] with a [[digest]] type that can't be checked on this computer, so it isn't known whether all [[validating]] accept the zone."
+VERDICTS[('unverified', 'signature-unverifiable')]
+    "Some of the zone's [[signatures]] can't be checked on this computer, so it isn't known whether [[validating]] accept the zone."
+VERDICTS[('unverified', 'check-limit')]
+    "At least one nameserver has too many [[signatures]], or too many keys with the same [[tag]], to check them all. Resolvers have limits too, so it isn't known whether they all accept the zone."
+VERDICTS[('secure', None)]
+    'The zone is [[signed]], and [[validating]] accept it <<from every checked>>.'
+VERDICTS[('secure', 'unusable-ds')]
+    "The zone is [[signed]], and [[validating]] accept it <<from every checked>>. The [[parent]] also has a [[ds]] that up-to-date resolvers don't use."
+VERDICTS[('unverified', 'incomplete')]
+    '[[validating]] accept the zone <<from every checked>>, but not every nameserver could be fully checked.'
+VERDICTS[('unverified', 'shared-delegation')]
+    "[[validating]] accept the zone <<from every checked>>. Nameservers of the [[parent]] serve this zone too, so it couldn't be seen whether the [[parent]] lists others for the zone. That's a limit of this check, not a sign of a problem."
+VERDICTS[('unverified', 'keys-not-shared')]
+    '<<keys_only_ask>>. They may reject it when they get answers from more than one.'
+VERDICTS[('pending', None)]
+    "<<zone_is_signed>>, but the [[parent]] has no [[ds]] for the zone, so resolvers don't check the [[signatures]]."
+VERDICTS[('insecure', 'no-ds')]
+    '<<zone_isnt_signed>>, and the [[parent]] has no [[ds]] for the zone, so resolvers accept its answers without checking them. <<as_meant>>'
+VERDICTS[('insecure', 'no-usable-ds')]
+    "Up-to-date resolvers don't use any [[ds]] that the [[parent]] has, so they accept the zone's answers without checking them."
+VERDICT_REASONS[algorithm-not-signed]
+    "The closest [[ds]], for the key with [[tag]] {closest_tag}, still needs every nameserver to have a [[signature]] over the zone's [[soa]] with [[algorithm]] {closest_algorithm}, by a key that all of them serve, that's correct and valid now. Some resolvers may only support that algorithm."
+VERDICT_REASONS[check-limit]
+    'There are too many [[signatures]], or too many keys with the same [[tag]], to check them all.'
+VERDICT_REASONS[delegation-unknown]
+    "The zone's [[delegation]] couldn't be looked up."
+VERDICT_REASONS[dnskey-signature]
+    "The zone's [[dnskeys]] aren't known to be [[signed]] correctly on every nameserver."
+VERDICT_REASONS[ds-digest-type]
+    "A [[ds]] has a [[digest]] type that can't be checked on this computer."
+VERDICT_REASONS[ds-unknown]
+    "The zone's [[dss]] couldn't be looked up in the [[parent]]."
+VERDICT_REASONS[family-unreachable]
+    "The nameservers' {family} addresses weren't checked, because this computer can't reach them."
+VERDICT_REASONS[incomplete]
+    "Not every nameserver was fully checked at every address. It isn't known whether all of them serve the zone the same way."
+VERDICT_REASONS[keys-not-shared]
+    '<<keys_not_shared>>'
+VERDICT_REASONS[no-matching-key]
+    "The closest [[ds]], for the key with [[tag]] {closest_tag}, still needs that key to sign the zone's [[dnskeys]] on every nameserver."
+VERDICT_REASONS[not-answered]
+    'No nameserver answered enough to tell how the zone is set up.'
+VERDICT_REASONS[shared-delegation]
+    "Nameservers of the [[parent]] serve this zone too, so which nameservers the [[parent]] lists for the zone couldn't be seen. That's a limit of this check, not a sign of a problem."
+VERDICT_REASONS[signature-unverifiable]
+    "Some [[signatures]] can't be checked on this computer."
+VERDICT_REASONS[soa-signature]
+    "The zone's [[soa]] isn't known to be [[signed]] correctly on every nameserver."
+VERDICT_REASONS[nameservers-signed]
+    '<<one_unsigned>>'
+VERDICT_REASONS[signature-algorithm]
+    "Some records are only [[signed]] with an [[algorithm]] that up-to-date resolvers don't use."
+VERDICT_REASONS[signature-validity]
+    '<<signature_valid>>'
+FINDINGS[('parent-ds', 'found')][0]
+    'The [[parent]] has {count} for the zone.'
+FINDINGS[('parent-ds', 'found')][1]
+    ''
+FINDINGS[('parent-ds', 'lookup-failed')][0]
+    "The zone's [[dss]] couldn't be looked up in the [[parent]]."
+FINDINGS[('parent-ds', 'lookup-failed')][1]
+    "Without them it isn't known whether resolvers expect the zone to be [[signed]]. Try again later."
+FINDINGS[('parent-ds', 'none')][0]
+    'The [[parent]] has no [[ds]] for the zone.'
+FINDINGS[('parent-ds', 'none')][1]
+    ''
+FINDINGS[('parent-ds', 'zone-signed')][0]
+    '<<zone_is_signed>>, but the [[parent]] has no [[ds]] for the zone.'
+FINDINGS[('parent-ds', 'zone-signed')][1]
+    "Resolvers only check a zone's [[signatures]] when the [[parent]] has a [[ds]] for it."
+FINDINGS[('parent-ds-digest', 'suitable')][0]
+    'Every [[ds]] in the [[parent]] has a [[digest]] type that resolvers support.'
+FINDINGS[('parent-ds-digest', 'suitable')][1]
+    ''
+FINDINGS[('parent-ds-digest', 'unsuitable')][0]
+    'The [[parent]] has a [[ds]] with a [[digest]] type that not all resolvers support.'
+FINDINGS[('parent-ds-digest', 'unsuitable')][1]
+    'The types that all [[validating]] are expected to support are SHA-256 (digest type 2) and SHA-384 (digest type 4).'
+FINDINGS[('parent-ds-keys', 'all-work')][0]
+    "Every [[ds]] in the [[parent]] matches a key that signs the zone's [[dnskeys]]."
+FINDINGS[('parent-ds-keys', 'all-work')][1]
+    ''
+FINDINGS[('parent-ds-keys', 'cant-tell')][0]
+    "It isn't known whether any [[ds]] in the [[parent]] works."
+FINDINGS[('parent-ds-keys', 'cant-tell')][1]
+    ''
+FINDINGS[('parent-ds-keys', 'no-sep')][0]
+    "The [[parent]] has a [[ds]] for a key that isn't marked for that."
+FINDINGS[('parent-ds-keys', 'no-sep')][1]
+    "Resolvers don't mind, so this alone doesn't make anything fail. The [[sep]] marks the keys that DS records are meant to be for. DNS providers may change keys without it more often and without notice, and a [[ds]] stops working when its key is gone."
+FINDINGS[('parent-ds-keys', 'none-usable')][0]
+    "Up-to-date resolvers don't use any [[ds]] that the [[parent]] has."
+FINDINGS[('parent-ds-keys', 'none-usable')][1]
+    'They treat the zone as if there were none, and accept its answers without checking them.'
+FINDINGS[('parent-ds-keys', 'none-work')][0]
+    'No [[ds]] in the [[parent]] works <<on any keys>>.'
+FINDINGS[('parent-ds-keys', 'none-work')][1]
+    "A [[ds]] has to match a key that the zone's nameservers serve, and that key has to sign the zone's [[dnskeys]]."
+FINDINGS[('parent-ds-keys', 'some-dont-work')][0]
+    "The [[parent]] has a [[ds]] that doesn't work on at least one nameserver whose keys were seen."
+FINDINGS[('parent-ds-keys', 'some-dont-work')][1][problem]
+    "There's a nameserver where no [[ds]] with the strongest [[digest]] type works. Some [[validating]] only use those, and treat the zone as [[bogus]] when they ask there."
+FINDINGS[('parent-ds-keys', 'some-dont-work')][1][warning]
+    "Resolvers only need one that works, so this isn't known to make anything fail."
+FINDINGS[('parent-ds-keys', 'some-undecided')][0]
+    "It isn't known whether every [[ds]] in the [[parent]] works."
+FINDINGS[('parent-ds-keys', 'some-undecided')][1]
+    'At least one works on a nameserver<<none_fails>>.'
+FINDINGS[('delegation', 'ds-without-delegation')][0]
+    'The [[parent]] has a [[ds]] for the zone but no [[ns]].'
+FINDINGS[('delegation', 'ds-without-delegation')][1]
+    'A [[ds]] only means something next to a [[delegation]], so it has no effect here.'
+FINDINGS[('delegation', 'lookup-failed')][0]
+    "The zone's [[delegation]] couldn't be looked up."
+FINDINGS[('delegation', 'lookup-failed')][1]
+    "Without it the zone's nameservers aren't known, so they weren't checked. Try again later."
+FINDINGS[('delegation', 'matches')][0]
+    "<<on every ns>>, the zone's own [[ns]] list the same nameservers as the [[delegation]]."
+FINDINGS[('delegation', 'matches')][1]
+    ''
+FINDINGS[('delegation', 'mismatch')][0]
+    "On at least one nameserver, the zone's own [[ns]] don't list the same nameservers as the [[delegation]]."
+FINDINGS[('delegation', 'mismatch')][1]
+    "Resolvers can use either, so every nameserver that's in one of them has to serve the zone. To make them match, change the nameservers at your registrar or the NS records in your zone, whichever is out of date."
+FINDINGS[('delegation', 'no-apex-ns')][0]
+    'No nameserver returned any [[ns]] for the zone.'
+FINDINGS[('delegation', 'no-apex-ns')][1]
+    "There's nothing to compare the [[delegation]] with."
+FINDINGS[('delegation', 'not-delegated')][0]
+    'The [[parent]] has no [[ns]] for the zone.'
+FINDINGS[('delegation', 'not-delegated')][1]
+    "Resolvers find a zone's nameservers through these. If you want the zone to work, set its nameservers at your registrar."
+FINDINGS[('delegation', 'shared')][0]
+    "Nameservers of the [[parent]] serve this zone too, so the [[delegation]] couldn't be seen."
+FINDINGS[('delegation', 'shared')][1]
+    "They answer with the zone's own [[ns]] instead. That's common when a zone is on the same nameservers as its [[parent]], and it isn't a sign of a problem. It limits this check: if the [[parent]] lists other nameservers for the zone, those weren't checked."
+FINDINGS[('nameservers-answer', 'addresses-unchecked')][0]
+    '<<every asked>> answered, but not at every address.'
+FINDINGS[('nameservers-answer', 'addresses-unchecked')][1]
+    "What's served at the other addresses isn't fully known."
+FINDINGS[('nameservers-answer', 'all-answered')][0]
+    '<<every asked>> answered at every address.'
+FINDINGS[('nameservers-answer', 'all-answered')][1]
+    ''
+FINDINGS[('nameservers-answer', 'family-unreachable')][0]
+    "<<every asked>> answered, but some of their addresses can't be reached from this computer."
+FINDINGS[('nameservers-answer', 'family-unreachable')][1]
+    "They aren't part of the result. To check them as well, use a computer that can reach them."
+FINDINGS[('nameservers-answer', 'none-answered')][0]
+    '<<none_answered>>.'
+FINDINGS[('nameservers-answer', 'none-answered')][1]
+    '<<they_dont_work>> The check sends DNS queries straight to each nameserver, on port 53 over UDP and TCP, and some networks block that.'
+FINDINGS[('nameservers-answer', 'not-delegated')][0]
+    'No nameservers were checked, because the [[parent]] has none for the zone.'
+FINDINGS[('nameservers-answer', 'not-delegated')][1]
+    ''
+FINDINGS[('nameservers-answer', 'some-failed')][0]
+    "At least one of the zone's nameservers didn't answer as it should."
+FINDINGS[('nameservers-answer', 'some-failed')][1]
+    'Resolvers that get no answer from it have to try another one, which makes the zone slower.'
+FINDINGS[('nameservers-answer', 'some-unchecked')][0]
+    "At least one of the zone's nameservers wasn't fully checked."
+FINDINGS[('nameservers-answer', 'some-unchecked')][1]
+    'Not everything that it serves is known.'
+FINDINGS[('nameservers-signed', 'all-signed')][0]
+    'The zone is [[signed]] <<on every checked>>.'
+FINDINGS[('nameservers-signed', 'all-signed')][1]
+    ''
+FINDINGS[('nameservers-signed', 'none-signed')][0]
+    '<<zone_isnt_signed>>.'
+FINDINGS[('nameservers-signed', 'none-signed')][1][problem]
+    'The [[ds]] in the [[parent]] tells [[validating]] to expect a [[signed]] zone. A record or [[signature]] that they need is missing on each one listed here, so they treat the zone as [[bogus]] when they ask there.'
+FINDINGS[('nameservers-signed', 'none-signed')][1][warning]
+    '<<no_check>>'
+FINDINGS[('nameservers-signed', 'none-signed')][1][info]
+    '<<as_meant>>'
+FINDINGS[('nameservers-signed', 'none-signed')][1][unknown]
+    "It isn't known whether the [[parent]] has a [[ds]] that resolvers use. Those that use one check this and reject the zone's answers when they ask <<listed>>."
+FINDINGS[('nameservers-signed', 'not-delegated')][0]
+    "Whether the zone is [[signed]] wasn't checked, because the [[parent]] has no nameservers for the zone."
+FINDINGS[('nameservers-signed', 'not-delegated')][1]
+    ''
+FINDINGS[('nameservers-signed', 'some-signed')][0]
+    '<<some_signed>>.'
+FINDINGS[('nameservers-signed', 'some-signed')][1][problem]
+    '[[validating]] treat the zone as [[bogus]] when they ask <<listed>>. This can happen when more than one DNS provider serves the zone and not all of them sign it, or while signing is being turned on or off.'
+FINDINGS[('nameservers-signed', 'some-signed')][1][warning]
+    '<<no_check>> This can happen when more than one DNS provider serves the zone and not all of them sign it, or while signing is being turned on or off.'
+FINDINGS[('nameservers-signed', 'some-signed')][1][unknown]
+    "It isn't known whether the [[parent]] has a [[ds]] that resolvers use. Those that use one check this and reject the zone's answers when they ask <<listed>>. This can happen when more than one DNS provider serves the zone and not all of them sign it, or while signing is being turned on or off."
+FINDINGS[('chain', 'cant-tell')][0]
+    "It isn't known whether the [[chain]] from the [[parent]] to the zone works for all resolvers."
+FINDINGS[('chain', 'cant-tell')][1]
+    ''
+FINDINGS[('chain', 'fails')][0]
+    'The [[chain]] from the [[parent]] to the zone is broken on at least one nameserver.'
+FINDINGS[('chain', 'fails')][1]
+    '[[validating]] treat the zone as [[bogus]] when they ask <<listed>>.<<digest_unchecked>>'
+FINDINGS[('chain', 'fails-strongest')][0]
+    'The [[chain]] from the [[parent]] to the zone is broken for some resolvers.'
+FINDINGS[('chain', 'fails-strongest')][1]
+    "When there are [[dss]] with different [[digest]] types, some resolvers only use those of the strongest type. There's a nameserver where none of those works, and such resolvers treat the zone as [[bogus]] when they ask there."
+FINDINGS[('chain', 'none-usable')][0]
+    "There's no [[chain]] from the [[parent]] to the zone."
+FINDINGS[('chain', 'none-usable')][1]
+    "Up-to-date resolvers don't use any [[ds]] that's there, so they accept the zone's answers without checking them."
+FINDINGS[('chain', 'not-delegated')][0]
+    "The [[chain]] wasn't checked, because the [[parent]] has no nameservers for the zone."
+FINDINGS[('chain', 'not-delegated')][1]
+    ''
+FINDINGS[('chain', 'validates')][0]
+    'The [[chain]] from the [[parent]] to the zone works <<on every checked>>.'
+FINDINGS[('chain', 'validates')][1]
+    ''
+FINDINGS[('dnskey-signature', 'cant-tell')][0]
+    "It isn't known whether the zone's [[dnskeys]] are [[signed]] correctly <<on every signed>>."
+FINDINGS[('dnskey-signature', 'cant-tell')][1]
+    ''
+FINDINGS[('dnskey-signature', 'invalid')][0]
+    "At least one nameserver has no correct [[signature]] over the zone's [[dnskeys]] by a key that resolvers accept for this."
+FINDINGS[('dnskey-signature', 'invalid')][1][problem]
+    "[[validating]] treat the zone as [[bogus]] when they ask <<listed>>.<<digest_unchecked>> If the zone's keys just changed, this can pass by itself. If it doesn't, contact your DNS provider."
+FINDINGS[('dnskey-signature', 'invalid')][1][warning]
+    "<<no_check>> If the zone's keys just changed, this can pass by itself. If it doesn't, contact your DNS provider."
+FINDINGS[('dnskey-signature', 'invalid')][1][unknown]
+    "It isn't known whether the [[parent]] has a [[ds]] that resolvers use. Those that use one check this and reject the zone's answers when they ask <<listed>>. If the zone's keys just changed, this can pass by itself. If it doesn't, contact your DNS provider."
+FINDINGS[('dnskey-signature', 'valid')][0]
+    "The zone's [[dnskeys]] have a correct [[signature]] <<on every signed>>."
+FINDINGS[('dnskey-signature', 'valid')][1]
+    ''
+FINDINGS[('soa-signature', 'cant-tell')][0]
+    "It isn't known whether the zone's [[soa]] is [[signed]] correctly <<on every signed>>."
+FINDINGS[('soa-signature', 'cant-tell')][1]
+    ''
+FINDINGS[('soa-signature', 'invalid')][0]
+    "At least one nameserver has no correct [[signature]] over the zone's [[soa]] by a key that resolvers accept for this."
+FINDINGS[('soa-signature', 'invalid')][1][problem]
+    "[[validating]] treat the zone as [[bogus]] when they ask <<listed>>. The rest of the zone may have the same problem. If it doesn't pass by itself, contact your DNS provider."
+FINDINGS[('soa-signature', 'invalid')][1][warning]
+    "<<no_check>> The rest of the zone may have the same problem. If it doesn't pass by itself, contact your DNS provider."
+FINDINGS[('soa-signature', 'invalid')][1][unknown]
+    "It isn't known whether the [[parent]] has a [[ds]] that resolvers use. Those that use one check this and reject the zone's answers when they ask <<listed>>. The rest of the zone may have the same problem. If it doesn't pass by itself, contact your DNS provider."
+FINDINGS[('soa-signature', 'valid')][0]
+    "The zone's [[soa]] has a correct [[signature]] <<on every signed>>."
+FINDINGS[('soa-signature', 'valid')][1]
+    ''
+FINDINGS[('signature-algorithm', 'forbidden-algorithm')][0]
+    "Some records are only [[signed]] with an [[algorithm]] that up-to-date resolvers don't use, and at least one of those uses SHA-1, which isn't safe any more."
+FINDINGS[('signature-algorithm', 'forbidden-algorithm')][1][problem]
+    'The [[ds]] in the [[parent]] tells them to expect another one. [[validating]] treat the zone as [[bogus]] when they ask <<listed>>.'
+FINDINGS[('signature-algorithm', 'forbidden-algorithm')][1][warning]
+    "Such [[signatures]] don't protect the zone.<<use_13>>"
+FINDINGS[('signature-algorithm', 'unsupported-algorithm')][0]
+    "Some records are only [[signed]] with an [[algorithm]] that resolvers aren't expected to support."
+FINDINGS[('signature-algorithm', 'unsupported-algorithm')][1][problem]
+    'The [[ds]] in the [[parent]] tells them to expect another one. [[validating]] treat the zone as [[bogus]] when they ask <<listed>>.'
+FINDINGS[('signature-algorithm', 'unsupported-algorithm')][1][warning]
+    "Such [[signatures]] don't protect the zone.<<use_13>>"
+FINDINGS[('signature-validity', 'cant-tell')][0]
+    "It isn't known whether every record that was checked has a [[signature]] that's valid now."
+FINDINGS[('signature-validity', 'cant-tell')][1]
+    ''
+FINDINGS[('signature-validity', 'current')][0]
+    '<<on every signed>>, the [[signatures]] that were checked are valid now.'
+FINDINGS[('signature-validity', 'current')][1]
+    ''
+FINDINGS[('signature-validity', 'expires-soon')][0]
+    'Some of the [[signatures]] that were checked expire soon.'
+FINDINGS[('signature-validity', 'expires-soon')][1]
+    "DNS providers normally renew them well before that. Check again before the time that's listed, and contact your DNS provider if they aren't renewed. Once one expires and that nameserver has no other valid one for the same records, resolvers that use a [[ds]] for the zone reject what it answers."
+FINDINGS[('signature-validity', 'leftover')][0]
+    "The zone has [[signatures]] that aren't valid now next to ones that are."
+FINDINGS[('signature-validity', 'leftover')][1]
+    "Resolvers only need one that's valid, so this alone does no harm."
+FINDINGS[('signature-validity', 'not-current')][0]
+    "At least one nameserver has records without a [[signature]] that's valid now by a key that resolvers accept for this."
+FINDINGS[('signature-validity', 'not-current')][1][problem]
+    "[[validating]] treat the zone as [[bogus]] when they ask <<listed>>.<<digest_unchecked>> Make sure that this computer's clock is right first. DNS providers normally renew signatures before they expire, so if it is, contact yours."
+FINDINGS[('signature-validity', 'not-current')][1][warning]
+    "<<no_check>> Make sure that this computer's clock is right first. DNS providers normally renew signatures before they expire, so if it is, contact yours."
+FINDINGS[('signature-validity', 'not-current')][1][unknown]
+    "It isn't known whether the [[parent]] has a [[ds]] that resolvers use. Those that use one check this and reject the zone's answers when they ask <<listed>>. Make sure that this computer's clock is right first. DNS providers normally renew signatures before they expire, so if it is, contact yours."
+FINDINGS[('signature-validity', 'some-current')][0]
+    'The [[signatures]] that are known to be correct are valid now.'
+FINDINGS[('signature-validity', 'some-current')][1]
+    "There are records without one that's known to be, see the other results."
+FINDINGS[('dnskey-consistent', 'different')][0]
+    '<<keys_served>>'
+FINDINGS[('dnskey-consistent', 'different')][1]
+    "That's normal for a short time after the zone's keys change. If it lasts, some nameservers may not get updates, or more than one DNS provider may sign the zone."
+FINDINGS[('dnskey-consistent', 'same')][0]
+    'The [[dnskeys]] are the same <<on every signed>>.'
+FINDINGS[('dnskey-consistent', 'same')][1]
+    ''
+FINDINGS[('dnskey-unusable', 'unusable-keys')][0]
+    "At least one nameserver serves a [[dnskey]] that's malformed."
+FINDINGS[('dnskey-unusable', 'unusable-keys')][1]
+    "Resolvers ignore it, so it does no harm unless something depends on that key. It's a mistake that your DNS provider can fix."
+SOME_UNUSED
+    "The [[parent]] has a [[ds]] that up-to-date resolvers don't use."
+NO_ADDRESSES[0]
+    'None of the nameservers that are known for the zone could be asked, because none of their addresses are known.'
+NO_ADDRESSES[1]
+    "Whether they work isn't known. Try again later."
+NOT_FINISHED[0]
+    "Checking the zone's nameservers wasn't finished."
+NOT_FINISHED[1]
+    "The time for checking the zone ran out first, so what they serve isn't known. Try again later."
+NONE_SERVES[0]
+    '<<none_answered>> for the zone.'
+NONE_SERVES[1]
+    "At least one can be reached, but says that it doesn't serve the zone or can't. <<none_serves>>"
+TIME_RAN_OUT
+    'The time for checking the zone ran out.'
+DELEGATION_ERROR
+    'The error was: {error}.'
+NAME_DOESNT_EXIST
+    "The nameservers of {parent} say that the zone's name doesn't exist."
+NO_ROUTE_TO_FAMILY
+    'None of the {family} addresses that are known for the nameservers can be reached from this computer. It may have no {family} connection.'
+DS_REASONS[forbidden-algorithm]
+    "{Ds} isn't used by up-to-date resolvers. It's for a key with [[algorithm]] {ds_algorithm}, which uses SHA-1 and isn't safe any more."
+DS_REASONS[sha1-digest]
+    "{Ds} has a SHA-1 [[digest]], which isn't safe any more."
+DS_REASONS[superseded-digest-type]
+    "{Ds} isn't used by up-to-date resolvers. It has a SHA-1 [[digest]], and they ignore those next to a [[ds]] with a stronger one."
+DS_REASONS[unknown-digest-type]
+    "{Ds} can't be checked on this computer. It has [[digest]] type {ds_digest_type}, which some resolvers may use."
+DS_REASONS[unsupported-algorithm]
+    "{Ds} isn't used by up-to-date resolvers. It's for a key with [[algorithm]] {ds_algorithm}, which they aren't expected to support."
+DS_WORKS
+    '{Ds} works <<on every keys>>.'
+DS_WORKS_ON_SOME[False]
+    '{Ds} works on at least one nameserver, but not on all of them.'
+DS_WORKS_ON_SOME[True]
+    '{Ds} works for at least one address, but not for all of them.'
+DS_KNOWN_ON_SOME[False]
+    '{Ds} is only known to work on some nameservers.'
+DS_KNOWN_ON_SOME[True]
+    '{Ds} is only known to work at some addresses.'
+DS_MAY_WORK
+    '{Ds} may work.'
+DS_FAILS
+    "{Ds} doesn't work <<on any keys>>."
+DS_WRONG
+    '{Ds} is wrong.'
+DS_NO_KEY
+    "{Ds} doesn't work <<on any keys>>. It's for a key with [[tag]] {ds_tag} and [[algorithm]] {ds_algorithm}, which may be an old one, or one at another DNS provider."
+DS_ON_SERVERS[digest-mismatch]
+    "A key with that [[tag]] and [[algorithm]] is served by {servers}, but the record's [[digest]] doesn't match that key."
+DS_ON_SERVERS[key-doesnt-sign]
+    "It matches the key with [[tag]] {keys}, but that key doesn't sign the zone's [[dnskeys]] on {servers}."
+DS_ON_SERVERS[key-mismatch]
+    'Its [[digest]] is that of the key with [[tag]] {keys} and [[algorithm]] {key_algorithm} on {servers}, but the record says [[tag]] {ds_tag} and [[algorithm]] {ds_algorithm}.'
+DS_ON_SERVERS[key-unusable]
+    "It matches the key with [[tag]] {keys} on {servers}, but resolvers don't use that key because {problem}."
+DS_ON_SERVERS[no-dnskey]
+    'No keys are served by {servers}.'
+DS_ON_SERVERS[no-matching-key]
+    "Its key isn't served by {servers}."
+DS_ON_SERVERS[no-sep]
+    "It matches the key with [[tag]] {keys}, which signs the zone's [[dnskeys]] on {servers}. That key doesn't have the [[sep]]."
+DS_ON_SERVERS[not-checked]
+    "It matches the key with [[tag]] {keys}, but there are too many [[signatures]], or keys with that [[tag]], to check whether that key signs the zone's [[dnskeys]] on {servers}."
+DS_ON_SERVERS[signature-invalid]
+    "It matches the key with [[tag]] {keys}, but that key's [[signature]] over the zone's [[dnskeys]] is wrong on {servers}."
+DS_ON_SERVERS[signature-not-current]
+    "It matches the key with [[tag]] {keys}, but that key's [[signature]] over the zone's [[dnskeys]] isn't valid now on {servers}."
+DS_ON_SERVERS[unverifiable]
+    "It matches the key with [[tag]] {keys} on {servers}, but that key's [[signature]] can't be checked on this computer."
+DS_ON_SERVERS[works]
+    "It matches the key with [[tag]] {keys}, which signs the zone's [[dnskeys]] on {servers}."
+DS_UNSEEN
+    "It isn't known whether it works on {servers}, because {why}."
+KEY_UNSEEN
+    "its keys weren't seen"
+KEYS_UNSEEN
+    "their keys weren't seen"
+KEYS_NOT_ALL_SEEN
+    'not all of the keys there were seen'
+KEY_PROBLEMS[bad-protocol]
+    'its protocol field is wrong'
+KEY_PROBLEMS[empty-key]
+    "it's empty"
+KEY_PROBLEMS[forbidden-algorithm]
+    "its [[algorithm]] uses SHA-1, which isn't safe any more"
+KEY_PROBLEMS[not-zone-key]
+    "it isn't marked as a key for signing zones"
+KEY_PROBLEMS[revoked]
+    "it's marked as revoked"
+KEY_PROBLEMS[unsupported-algorithm]
+    "they aren't expected to support its [[algorithm]]"
+KEY_UNUSED
+    "{Servers}: resolvers don't use the key with [[tag]] {keys} because {problem}."
+KEYS_SERVED
+    '{Servers}: keys with [[tag]] {keys}.'
+SERVER_REASONS[chain][check-limit]
+    '{Servers}: there are too many [[signatures]], or too many keys with the same [[tag]], to check them all.'
+SERVER_REASONS[chain][dnskey-signature]
+    "{Servers}: a [[ds]] matches a key, but no key that one matches has a [[signature]] over the zone's [[dnskeys]] that's correct and valid now."
+SERVER_REASONS[chain][ds-digest-type]
+    "{Servers}: there's a [[ds]] with a [[digest]] type that can't be checked on this computer."
+SERVER_REASONS[chain][no-matching-key]
+    '{Servers}: no usable key matches a [[ds]] that resolvers use.'
+SERVER_REASONS[chain][not-answered]
+    "{Servers}: there aren't enough answers to tell."
+SERVER_REASONS[chain][signature-unverifiable]
+    "{Servers}: a [[signature]] can't be checked on this computer."
+SERVER_REASONS[chain][soa-signature]
+    "{Servers}: the zone's [[soa]] has no [[signature]] by a usable key that's correct and valid now."
+SERVER_REASONS[chain][unsigned]
+    "{Servers}: the zone isn't fully [[signed]] there: a [[dnskey]], the [[soa]] or one of their [[signatures]] is missing."
+SERVER_REASONS[dnskey-signature][invalid]
+    '{Servers}: no [[signature]] by a key that resolvers accept for this is correct.'
+SERVER_REASONS[dnskey-signature][no-key]
+    "{Servers}: there's no [[signature]] by a key that resolvers accept for this."
+SERVER_REASONS[dnskey-signature][not-checked]
+    '{Servers}: there are too many [[signatures]], or too many keys with the same [[tag]], to check them all.'
+SERVER_REASONS[dnskey-signature][unverifiable]
+    "{Servers}: a [[signature]] can't be checked on this computer."
+SERVER_REASONS[nameservers-signed][dnskey-unsigned]
+    '{Servers}: the [[dnskeys]] have no [[signature]].'
+SERVER_REASONS[nameservers-signed][no-dnskey]
+    '{Servers}: there are no [[dnskeys]].'
+SERVER_REASONS[nameservers-signed][no-soa]
+    "{Servers}: there's no [[soa]]."
+SERVER_REASONS[nameservers-signed][soa-unsigned]
+    '{Servers}: the [[soa]] has no [[signature]].'
+SERVER_REASONS[soa-signature][invalid]
+    '{Servers}: no [[signature]] by a key that resolvers accept for this is correct.'
+SERVER_REASONS[soa-signature][no-key]
+    "{Servers}: there's no [[signature]] by a key that resolvers accept for this."
+SERVER_REASONS[soa-signature][not-checked]
+    '{Servers}: there are too many [[signatures]], or too many keys with the same [[tag]], to check them all.'
+SERVER_REASONS[soa-signature][unverifiable]
+    "{Servers}: a [[signature]] can't be checked on this computer."
+STRONGEST_REASONS[dnskey-signature]
+    "{Servers}: a [[ds]] of the strongest [[digest]] type matches a key, but no key that one matches has a [[signature]] over the zone's [[dnskeys]] that's correct and valid now."
+STRONGEST_REASONS[no-matching-key]
+    '{Servers}: no usable key matches a [[ds]] of the strongest [[digest]] type.'
+NAMESERVER_REASONS[lame]
+    "{Servers}: didn't answer for the zone ({error})."
+NAMESERVER_REASONS[nameserver-error]
+    'Nameserver {name}: not every address may have been checked ({error}).'
+NAMESERVER_REASONS[no-answer]
+    '{Servers}: at least one query got no usable answer ({error}).'
+NAMESERVER_REASONS[not-on-all]
+    "Nameserver {name} is in the [[delegation]], but <<not_on_all>>. It's in those on {servers}."
+NAMESERVER_REASONS[only-at-parent]
+    "Nameserver {name} is in the [[delegation]], but not in the zone's own NS records <<on any ns>>."
+NAMESERVER_REASONS[only-in-zone]
+    "Nameserver {name} isn't in the [[delegation]], but it's in the zone's own NS records on {servers}."
+NAMESERVER_REASONS[unchecked]
+    '{Servers}: not fully checked ({error}).'
+NAMESERVER_REASONS[unreachable]
+    "{Servers}: can't be reached from this computer ({error})."
+NAMESERVER_NOT_CHECKED
+    "Nameserver {name} wasn't checked ({error})."
+SIGNATURE_REASONS[current]
+    '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} is valid until {expiration}.'
+SIGNATURE_REASONS[expired]
+    '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} expired at {expiration}.'
+SIGNATURE_REASONS[expires-soon]
+    '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} expires at {expiration}.'
+SIGNATURE_REASONS[forbidden-algorithm]
+    '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} is made with algorithm {algorithm}.'
+SIGNATURE_REASONS[not-yet-valid]
+    '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} is only valid from {inception}.'
+SIGNATURE_REASONS[period-too-long]
+    '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} is never valid, because the time from {inception} to {expiration} is too long.'
+SIGNATURE_REASONS[unsupported-algorithm]
+    '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} is made with algorithm {algorithm}.'
+FIRST_DS_GO[0]
+    'You can publish {these} in the [[parent]], usually through your registrar. The zone is ready for it <<on every checked>>.'
+FIRST_DS_GO[1]
+    "Once {ones} published, [[validating]] check the zone's [[signatures]] and refuse forged answers. From then on the zone has to stay [[signed]], or it stops working for people who use those resolvers."
+FIRST_DS_BLOCKED[0]
+    "The zone isn't known to be ready for a [[ds]] in the [[parent]] yet."
+FIRST_DS_BLOCKED[1]
+    'If one is published before this is sorted out, the zone may stop working for people who use [[validating]].'
+FIRST_DS_UNSIGNED[0]
+    "<<zone_isnt_signed>>, so there's no [[ds]] to publish yet."
+FIRST_DS_UNSIGNED[1]
+    'If one is published before the zone is [[signed]], the zone may stop working for people who use [[validating]].'
+FIRST_DS_SHARED[0]
+    "This check can't confirm that the zone is ready for a [[ds]] in the [[parent]]."
+FIRST_DS_SHARED[1]
+    "<<nothing_else>>Compare the [[ns]] that the [[parent]] has for the zone, usually set at your registrar, with the zone's own. Nameservers that only the [[parent]] has weren't checked."
+FIRST_DS_NOT_GIVEN[0]
+    "It isn't known whether the zone is ready for a [[ds]] in the [[parent]]."
+FIRST_DS_NOT_GIVEN[1]
+    'That depends on the [[ds]] that would be published.'
+BLOCKERS[algorithm-not-signed]
+    "{Servers}: the zone's [[soa]] has no [[signature]] with [[algorithm]] {ds_algorithm}, the one of {ds}, that's correct and valid now. Resolvers that only support that algorithm would reject the zone."
+BLOCKERS[check-limit]
+    '{Servers}: there are too many [[signatures]], or too many keys with the same [[tag]], to check them all.'
+BLOCKERS[delegation-unknown]
+    "The zone's [[delegation]] couldn't be looked up, so its nameservers weren't checked."
+BLOCKERS[dnskey-signature]
+    "{Servers}: {ds} matches a key, but that key has no [[signature]] over the zone's [[dnskeys]] that's correct and valid now."
+BLOCKERS[ds-unknown]
+    "It isn't known whether the [[parent]] already has a [[ds]], because the lookup failed."
+BLOCKERS[expires-soon]
+    '{Servers}: a [[signature]] that {ds} depends on expires soon. Wait until your DNS provider renews it.'
+BLOCKERS[forbidden-algorithm]
+    "{Ds} is for a key with [[algorithm]] {ds_algorithm}. That uses SHA-1, which isn't safe any more, and up-to-date resolvers don't use it."
+BLOCKERS[incomplete]
+    "Not every nameserver was fully checked at every address. If one of the others doesn't serve the zone [[signed]] with the same keys, a [[ds]] can break the zone there."
+BLOCKERS[keys-not-shared]
+    "{Servers}: the zone's [[soa]] has no [[signature]] that's known to be good with the keys on {keys_from}. Resolvers may keep the keys from there and use them for answers from here."
+BLOCKERS[no-candidates]
+    '<<provider_shows>>'
+BLOCKERS[no-matching-key]
+    '{Servers}: no usable key matches {ds}.'
+BLOCKERS[not-answered]
+    "{Servers}: there aren't enough answers to tell whether a [[ds]] works there."
+BLOCKERS[not-delegated]
+    'The [[parent]] has no [[ns]] for the zone. A [[ds]] has no effect without them.'
+BLOCKERS[sha1-digest]
+    "{Ds} has a SHA-1 [[digest]], which isn't safe any more.<<use_sha256>>"
+BLOCKERS[shared-delegation]
+    "Nameservers of the [[parent]] serve this zone too, so which nameservers the [[parent]] lists for the zone couldn't be seen. That's a limit of this check, not a sign of a problem."
+BLOCKERS[signature-unverifiable]
+    "{Servers}: a [[signature]] that {ds} depends on can't be checked on this computer."
+BLOCKERS[unknown-digest-type]
+    "{Ds} has [[digest]] type {ds_digest_type}, which can't be checked on this computer.<<use_sha256>>"
+BLOCKERS[unsigned]
+    "{Servers}: the zone isn't fully [[signed]] there: a [[dnskey]], the [[soa]] or one of their [[signatures]] is missing. With a [[ds]], [[validating]] that ask there reject the zone."
+BLOCKERS[unsupported-algorithm]
+    "{Ds} is for a key with [[algorithm]] {ds_algorithm}, which resolvers aren't expected to support."
+WITH_KEYS_FROM
+    "That's for resolvers that keep the keys from {keys_from} and use them for answers from here."
+FOR_ALGORITHM
+    'It takes one with [[algorithm]] {ds_algorithm} for {ds}.'
+AND
+    'and'
+NAMESERVER
+    'nameserver'
+NAMESERVERS
+    'nameservers'
+DS_RECORD
+    'the DS record {record}'
+DS_COUNT[False]
+    '{count} DS records'
+DS_COUNT[True]
+    '{count} DS record'
+THESE[False]
+    'these DS records'
+THESE[True]
+    'this DS record'
+ONES[False]
+    'one is'
+ONES[True]
+    "it's"
+ERROR_UNKNOWN
+    "the reason isn't known"
+MISSING
+    "There's no explanation for this: {key}."

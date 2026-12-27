@@ -1,0 +1,24 @@
+signed.tests. Not delegated
+  The parent zone has no NS records for the zone, so resolvers can't find its nameservers.
+
+[Not known] No nameservers were checked, because the parent zone has none for the zone.
+
+[Not known] Whether the zone is signed wasn't checked, because the parent zone has no nameservers for the zone.
+
+[Note] The parent zone has no NS records for the zone.
+  Resolvers find a zone's nameservers through these. If you want the zone to work, set its nameservers at your registrar.
+  - The nameservers of tests. say that the zone's name doesn't exist.
+
+[OK] The parent zone has no DS record for the zone.
+
+First DS: no go
+  The zone isn't known to be ready for a DS record in the parent zone yet.
+  If one is published before this is sorted out, the zone may stop working for people who use validating resolvers.
+  * 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
+  - The parent zone has no NS records for the zone. A DS record has no effect without them.
+
+Parent zone: The zone one level up from yours. For example, the parent zone of example.com. is com.
+NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
+Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
+DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
+Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.

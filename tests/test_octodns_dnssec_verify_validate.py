@@ -28,6 +28,7 @@ from helpers import (
     colliding_keys,
     ds_for,
     lookalike_keys,
+    make_dnskey,
     make_key,
     rrset,
     sign,
@@ -593,9 +594,7 @@ class TestLimits(ValidateTestCase):
         # depends on them
         def key(secret, flags):
             private = ec.derive_private_key(secret, ec.SECP256R1())
-            return private, dns.dnssec.make_dnskey(
-                private.public_key(), 13, flags
-            )
+            return private, make_dnskey(private, flags=flags)
 
         self.ksk, self.zsk = key(50387, 257), key(50389, 256)
         self.ds = [ds_for(ZONE, self.ksk)]

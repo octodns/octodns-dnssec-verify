@@ -31,7 +31,7 @@ from .validate import (
     Key,
     ServerFacts,
     Signature,
-    _matches,
+    ds_matches,
     signed_by,
 )
 
@@ -42,8 +42,9 @@ from .validate import (
 SIGNATURE_EXPIRY_WARNING = 3 * 24 * 60 * 60
 
 # The statuses a finding can have.
-#: Validators fail the zone, going by what its nameservers and its parent
-#: answered.
+#: Validators fail the zone, all of them or some, e.g. those that only use DS
+#: records of the strongest digest type, going by what its nameservers and its
+#: parent answered.
 PROBLEM = 'problem'
 WARNING = 'warning'
 #: It couldn't be checked.
@@ -174,6 +175,19 @@ class ServerDetail:
 
 
 @dataclass(frozen=True)
+class DsServerDetail:
+    '''
+    What one of the parent's DS records is on a server.
+    '''
+
+    server: ServerFacts
+    reason: str
+    #: The server's keys that the reason is about, see
+    #: :attr:`DsDetail.matches`.
+    keys: tuple[Key, ...] = ()
+
+
+@dataclass(frozen=True)
 class DsDetail:
     '''
     One of the parent's DS records.
@@ -190,6 +204,10 @@ class DsDetail:
     #: work on and none of the strongest digest type is either, with what this
     #: one is there. Validators may use just those.
     failing: tuple[ServerDetail, ...] = ()
+    #: In ``parent-ds-keys``, what it is on each server that answered with its
+    #: keys, or that it has none, whatever other DS records are there. Empty
+    #: when validators don't use it.
+    servers: tuple[DsServerDetail, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -373,7 +391,7 @@ def _ds_on(name, ds, server):
     keys = [
         key
         for key in server.keys
-        if _matches(
+        if ds_matches(
             name,
             rdata.replace(key_tag=key.key_tag, algorithm=key.algorithm),
             key,
@@ -399,11 +417,12 @@ def _ds_detail(ds, found, unserved):
         for server, reason, _ in found
         if server in unserved and reason not in _WORKS
     )
+    servers = tuple(DsServerDetail(s, r, tuple(keys)) for s, r, keys in found)
     works = by_reason.get(WORKS, []) + by_reason.get(NO_SEP, [])
     if works and failing:
-        return DsDetail(ds, WORKS_ON_SOME, tuple(works), failing)
+        return DsDetail(ds, WORKS_ON_SOME, tuple(works), failing, servers)
     reason = next(r for r in _DS_REASONS if r in by_reason)
-    return DsDetail(ds, reason, tuple(by_reason[reason]), failing)
+    return DsDetail(ds, reason, tuple(by_reason[reason]), failing, servers)
 
 
 def check_parent_ds_keys(facts):
@@ -422,8 +441,8 @@ def check_parent_ds_keys(facts):
     - :data:`NONE_WORK`
     - :data:`NONE_USABLE` when validators use none of them
     - :data:`CANT_TELL` when none is known to work and there's no server that
-      they're all known not to work on, or no server answered whether it has
-      keys
+      those of the strongest digest type are all known not to work on, or no
+      server answered whether it has keys
 
     The details have each DS and the reason, its problem when validators don't
     use it, else the best of what it is on each server that answered with its
@@ -438,6 +457,7 @@ def check_parent_ds_keys(facts):
     :data:`NO_DNSKEY`. It's
     :data:`WORKS_ON_SOME` when it works on some and there are others in
     :attr:`DsDetail.failing`, which has what it is on each of those.
+    :attr:`DsDetail.servers` has that for all of them.
     '''
     if not facts.ds or not facts.servers:
         return None
@@ -670,12 +690,13 @@ def check_chain(facts):
     :data:`~octodns_dnssec_verify.validate.VALIDATES`,
     :data:`~octodns_dnssec_verify.validate.FAILS`,
     :data:`FAILS_STRONGEST` when only validators that use the strongest digest
-    type are known to fail it, a problem as well as there are such ones, :data:`NONE_USABLE` when they use none of the DS
-    records, with those, :data:`CANT_TELL`, also when only validators that use
-    any digest type are known to validate it, or :data:`NOT_DELEGATED`. The
-    details have the servers that aren't known to validate for both kinds,
-    whatever the code is those that didn't answer too but for the ones that
-    are :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`, and why, see
+    type are known to fail it, a problem as well as there are such ones,
+    :data:`NONE_USABLE` when they use none of the DS records, with those,
+    :data:`CANT_TELL`, also when only validators that use any digest type are
+    known to validate it, or :data:`NOT_DELEGATED`. The details have the
+    servers that aren't known to validate for both kinds, whatever the code is
+    those that didn't answer too but for the ones in
+    :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`, and why, see
     :attr:`~octodns_dnssec_verify.validate.ServerFacts.any_digest` and
     ``strongest_digest``, it's the reason of the worst of the two.
     '''
@@ -776,7 +797,17 @@ def check_soa_signature(facts):
     return _check_signature(facts, 'soa-signature', dns.rdatatype.SOA)
 
 
-def _expires_soon(signature, now):
+def expires_soon(signature, now):
+    '''
+    :param signature: A signature that's current.
+    :type signature: Signature
+    :param now: The time to judge it at, seconds since the epoch.
+    :type now: int or float
+
+    :return: Whether it expires soon enough to be worth a warning, see
+             :data:`SIGNATURE_EXPIRY_WARNING`.
+    :rtype: bool
+    '''
     left = signature.expiration - now
     period = signature.expiration - signature.inception
     return left < SIGNATURE_EXPIRY_WARNING and left * 4 < period
@@ -801,11 +832,11 @@ def check_signature_validity(facts):
     nothing worse, some records only have ones that aren't next to a current
     one that can't be checked.
 
-    The details have, for each server's DNSKEY and SOA records, the signature
-    that lasts the longest, :data:`CURRENT` when there's one that doesn't
-    expire soon, else :data:`EXPIRES_SOON`, and those
-    that aren't current, :data:`EXPIRED`, :data:`NOT_YET_VALID` or
-    :data:`PERIOD_TOO_LONG`.
+    The details have, for each server's DNSKEY and SOA records, one signature
+    that's current: of those that don't expire soon the one that lasts the
+    longest, :data:`CURRENT`, or when they all do the one of them that does,
+    :data:`EXPIRES_SOON`. They also have those that aren't current,
+    :data:`EXPIRED`, :data:`NOT_YET_VALID` or :data:`PERIOD_TOO_LONG`.
     '''
     if not _signed(facts):
         return None
@@ -824,7 +855,7 @@ def check_signature_validity(facts):
             # one that expires last, that depends on how long they're valid
             soon, _, best = min(
                 (
-                    (_expires_soon(s, now), -s.expiration, s)
+                    (expires_soon(s, now), -s.expiration, s)
                     for s in valid
                     if s.current
                 ),

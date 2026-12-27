@@ -20,6 +20,7 @@ from helpers import (
     SOA_RRSIG_ZSK,
     ds_for,
     lookalike_keys,
+    make_dnskey,
     make_key,
     sign,
 )
@@ -1297,9 +1298,7 @@ class TestAgainstOracle(TestCase):
         # the same ones each time
         def key(secret, flags=257):
             private = ec.derive_private_key(secret, ec.SECP256R1())
-            return private, dns.dnssec.make_dnskey(
-                private.public_key(), 13, flags
-            )
+            return private, make_dnskey(private, 13, flags)
 
         cls.a, cls.b, cls.z = key(50387), key(50388), key(50389, 256)
         private, rdata = key(50390)
@@ -1353,14 +1352,7 @@ class TestAgainstOracle(TestCase):
             dnskey=replace(ret['a'].dnskey, rrsig=ret['ab-by-a'].dnskey.rrsig),
         )
         rrset_ = ret['a'].dnskey.rrset
-        rrsig = dns.dnssec.sign(
-            rrset_,
-            a[0],
-            PARENT,
-            a[1],
-            inception=INCEPTION,
-            expiration=EXPIRATION,
-        ).to_text()
+        rrsig = sign(rrset_, a, INCEPTION, EXPIRATION, PARENT)
         ret['signer'] = replace(
             ret['a'],
             dnskey=replace(server(dnskey_rrsigs=(rrsig,)).dnskey, rrset=rrset_),

@@ -56,8 +56,9 @@ _SHA1_DIGEST = 1
 # The exact lengths of the public keys of the ECDSA algorithms (RFC 6605
 # section 4)
 _ECDSA_KEY_LENGTHS = {13: 64, 14: 96}
-# RRSIG times are 32 bit serial numbers (RFC 4034 section 3.1.5), those this far
-# apart or more have no order
+# RRSIG times are 32 bit serial numbers (RFC 4034 section 3.1.5). An expiration
+# that's further than this after the inception counts as before it, and at
+# exactly this far neither is before the other (RFC 1982 section 3.2).
 _SERIAL_HALF = 2**31
 
 # Why validators don't use a key or a DS record.
@@ -165,9 +166,9 @@ class Signature:
     #: When its validity period starts and ends, seconds since the epoch.
     inception: int
     expiration: int
-    #: Whether that period includes the time it's judged at. Never when it's 2^31
-    #: seconds or longer, it doesn't have an order then (RFC 4034 section
-    #: 3.1.5).
+    #: Whether that period includes the time it's judged at. Never when it's
+    #: 2^31 seconds or longer, the expiration doesn't count as after the
+    #: inception then (RFC 4034 section 3.1.5).
     current: bool
     #: The usable keys with its key tag and algorithm that it was checked with,
     #: there can be several, and :data:`VALID`, :data:`INVALID` or
@@ -281,8 +282,8 @@ class ZoneFacts:
     #: servers that weren't checked, see :attr:`complete`.
     any_digest: str
     #: The same for those that only use the ones of the strongest digest type.
-    #: Never :data:`VALIDATES` when there's a DS record whose digest type can't
-    #: be computed here, see :func:`validate`.
+    #: Never :data:`VALIDATES` when a DS record is only out for a digest type
+    #: that can't be computed here, see :func:`validate`.
     strongest_digest: str
 
     @property
@@ -488,7 +489,19 @@ def _server(server, now):
     )
 
 
-def _matches(name, rdata, key):
+def ds_matches(name, rdata, key):
+    '''
+    :param name: The zone's name.
+    :type name: dns.name.Name
+    :param rdata: A DS record.
+    :type rdata: dns.rdtypes.ANY.DS.DS
+    :param key: A key it serves.
+    :type key: Key
+
+    :return: Whether the DS record is for that key, never when its digest type
+             can't be computed here.
+    :rtype: bool
+    '''
     if (rdata.key_tag, rdata.algorithm) != (key.key_tag, key.algorithm):
         return False
     digest = _DIGESTS.get(rdata.digest_type)
@@ -532,7 +545,7 @@ def _ds(name, parent_ds, servers):
                     DsMatch(server.observation, key)
                     for server in servers
                     for key in server.keys
-                    if _matches(name, rdata, key)
+                    if ds_matches(name, rdata, key)
                 ),
             )
         )

@@ -189,8 +189,23 @@ class TestCheck(TestCase):
         unknown = server(soa_rrsigs=(), dnskey=None, status='no-answer')
         self.assertIs(False, look_up(unknown).facts.servers[0].signed)
         self.assertIsNone(self.check(look_up(unknown), target(KSK, ZSK)))
-        found = self.check(look_up(server(), unknown), target(KSK, ZSK))
-        self.assert_finding(PASSED, SAME, [], found)
+        for servers, expected in (
+            ((server(), unknown), 'answered the query for its keys, the keys'),
+            ((server(), server()), 'On every nameserver, the keys'),
+        ):
+            evaluation = add_provider(
+                look_up(*servers), keys_of(target(KSK, ZSK))
+            )
+            (found,) = (
+                f for f in evaluation.findings if f.check == 'dnskey-provider'
+            )
+            self.assert_finding(PASSED, SAME, [], found)
+            (found,) = (
+                f
+                for f in explain(evaluation).findings
+                if f.check == 'dnskey-provider'
+            )
+            self.assertIn(expected, found.summary)
 
     def test_different(self):
         ns1 = server().name

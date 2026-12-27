@@ -32,6 +32,8 @@ from .validate import FAILS, UNKNOWN, UNKNOWN_DIGEST_TYPE
 from .verdict import INCOMPLETE, KEYS_NOT_SHARED, SHARED_DELEGATION
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
+_EACH_RE = re.compile(r'<<(every|any) (\w+)>>')
+_SCOPE_RE = re.compile(r'<<(\w+)>>')
 _SEP_FLAG = 1
 # DS records with these are fine wherever else they weren't seen
 _KNOWN_TO_WORK = (WORKS, NO_SEP, WORKS_ON_SOME)
@@ -198,14 +200,66 @@ def _family(server):
     return 'IPv6' if ':' in server.address else 'IPv4'
 
 
+def _scope(facts, servers):
+    '''
+    What something that's so for some servers can be said of.
+
+    :return: 0 when they're all that the zone has, 1 when they're all but those
+             that are left out because this host has no route to them, and 2
+             when there are others, or may be. It's the index of what to say in
+             :data:`~octodns_dnssec_verify.texts.EACH` and ``BY_SCOPE``.
+    :rtype: int
+    '''
+    # the parent can have nameservers that weren't seen when it's shared
+    if not facts.complete or facts.observation.shared:
+        return 2
+    ids = {id(server) for server in servers}
+    aside = {id(server) for server in facts.set_aside}
+    if ids != {id(server) for server in facts.servers} - aside:
+        return 2
+    return 1 if aside else 0
+
+
+def _scopes(facts):
+    # by what's known of the servers, see texts.SCOPES
+    servers = facts.servers
+    observation = facts.observation
+    ret = {
+        name: _scope(facts, found)
+        for name, found in {
+            'checked': [s for s in servers if s.signed is not None],
+            'keys': [s for s in servers if s.observation.dnskey is not None],
+            'ns': [s for s in servers if s.observation.ns is not None],
+            'signed': [s for s in servers if s.signed],
+            'unsigned': [s for s in servers if s.signed is False],
+        }.items()
+    }
+    # what's said with it has which addresses it's about
+    all_asked = not (
+        observation.shared
+        or observation.nameserver_errors
+        or observation.budget_exhausted
+    )
+    return {**ret, 'asked': 0 if all_asked else 2}
+
+
+def _capital_at(template, start, words):
+    # capitalized when that's where a sentence starts
+    if start == 0 or template[:start].endswith('. '):
+        return _capital(words)
+    return words
+
+
 class _Writer:
     '''
     Fills in one part of an explanation's text and keeps the terms it uses.
     '''
 
-    def __init__(self, observation):
+    def __init__(self, facts):
         self._terms = {}
-        by_family = _grouped((_family(s), s) for s in observation.servers)
+        self._scopes = _scopes(facts)
+        servers = facts.observation.servers
+        by_family = _grouped((_family(s), s) for s in servers)
         #: The ones that this host has no route to any of the nameservers'
         #: addresses in.
         self.unreachable = [
@@ -219,15 +273,25 @@ class _Writer:
         return tuple(self._terms)
 
     def write(self, template, **values):
-        # the terms first, what's filled in can't have any
+        # what's filled in comes last, it can't have any of the others
+        def each(match):
+            which, name = match.groups()
+            words = texts.EACH[self._scopes[name]].format(
+                which=which, those=texts.SCOPES[name]
+            )
+            return _capital_at(template, match.start(), words)
+
+        def scope(match):
+            name, words = texts.BY_SCOPE[match[1]]
+            return words[self._scopes[name]]
+
         def term(match):
             words, id = texts.TERMS[match[1]]
             self._terms[id] = True
-            start = match.start()
-            if start == 0 or template[:start].endswith('. '):
-                return _capital(words)
-            return words
+            return _capital_at(template, match.start(), words)
 
+        template = _EACH_RE.sub(each, template)
+        template = _SCOPE_RE.sub(scope, template)
         return _TERM_RE.sub(term, template).format(**values)
 
     def servers(self, observations, others=()):
@@ -313,29 +377,36 @@ def _ds_details(writer, finding, facts):
                 values['problem'] = _join(
                     [writer.key_problem(problem) for problem in problems]
                 )
-        line = writer.ds(
-            _lookup(texts.DS_REASONS, detail.reason), detail.ds, **values
-        )
+        # all of it in one line, there can be others like it for other records
+        text = [
+            writer.ds(
+                _lookup(texts.DS_REASONS, detail.reason), detail.ds, **values
+            )
+        ]
         if detail.reason == WORKS_ON_SOME and not any(
             key.flags & _SEP_FLAG for key in keys
         ):
-            line += ' ' + writer.write(texts.WITHOUT_SEP)
-        yield line
+            text.append(writer.write(texts.WITHOUT_SEP))
         for reason, servers in _grouped(
             (f.reason, f.server.observation) for f in detail.failing
         ):
-            # the line above has them when it's about keys that they serve
+            # the first sentences have them when it's about keys that they serve
             if reason != detail.reason or not keys:
-                yield writer.on_servers(
-                    _lookup(texts.DS_ON_SERVERS, reason), servers
+                text.append(
+                    writer.write(
+                        _lookup(texts.DS_ON_SERVERS, reason),
+                        servers=writer.servers(servers),
+                    )
                 )
         if (
             any(unseen)
             and detail.ds.problem is None
             and detail.reason not in _KNOWN_TO_WORK
         ):
-            servers = writer.servers(*unseen)
-            yield writer.write(texts.DS_UNSEEN, Servers=_capital(servers))
+            text.append(
+                writer.write(texts.DS_UNSEEN, servers=writer.servers(*unseen))
+            )
+        yield ' '.join(text)
 
 
 def _only_strongest(server):
@@ -526,7 +597,7 @@ def _ds_use_unknown(facts):
 
 
 def _finding(finding, facts):
-    writer = _Writer(facts.observation)
+    writer = _Writer(facts)
     found = _lookup(texts.FINDINGS, (finding.check, finding.code))
     if finding.check == 'nameservers-answer':
         found = _nameservers_text(finding, facts.observation) or found
@@ -537,11 +608,6 @@ def _finding(finding, facts):
             status = UNKNOWN
         meaning = _lookup(meaning, status)
     count = len(facts.ds or ())
-    details = tuple(_details(writer, finding, facts))
-    if finding.check != 'parent-ds-keys':
-        # the same can be so for several reasons that read alike, but there
-        # each line is about the DS record before it
-        details = tuple(dict.fromkeys(details))
     return FindingText(
         check=finding.check,
         status=finding.status,
@@ -551,13 +617,14 @@ def _finding(finding, facts):
             summary, count=texts.DS_COUNT[count == 1].format(count=count)
         ),
         meaning=writer.write(meaning),
-        details=details,
+        # the same can be so for several reasons that read alike
+        details=tuple(dict.fromkeys(_details(writer, finding, facts))),
         terms=writer.terms,
     )
 
 
 def _verdict(verdict, facts):
-    writer = _Writer(facts.observation)
+    writer = _Writer(facts)
     reasons = verdict.reasons
     first = (verdict.status, *reasons[:1])
     if first in texts.VERDICTS:
@@ -623,7 +690,7 @@ def _blockers(writer, blockers):
 
 
 def _first_ds(first_ds, facts):
-    writer = _Writer(facts.observation)
+    writer = _Writer(facts)
     blockers = first_ds.blockers
     if facts.observation.delegation is None:
         # that goes without saying
@@ -638,7 +705,7 @@ def _first_ds(first_ds, facts):
     return FirstDsText(
         go=first_ds.go,
         summary=writer.write(summary, these=texts.THESE[one]),
-        meaning=writer.write(meaning, one=texts.ONE[one]),
+        meaning=writer.write(meaning, ones=texts.ONES[one]),
         records=tuple(
             escaped(ds.rdata.to_text()) for ds in first_ds.candidates
         ),

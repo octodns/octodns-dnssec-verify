@@ -21,6 +21,6 @@ Parent zone: The zone one level up from yours. For example, the parent zone of e
 NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
 DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
-Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them.
+Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.
 
 Zones: 1 not delegated.

@@ -1,20 +1,20 @@
 signed.tests. Not protected yet
   At least one nameserver serves the zone signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.
-  - Not every nameserver was fully checked at every address. What's missing isn't known.
-  - At least one nameserver doesn't serve the zone fully signed.
+  - Not every nameserver was fully checked at every address. It isn't known whether all of them serve the zone the same way.
+  - At least one nameserver doesn't serve the zone signed.
 
 [Warning] At least one of the zone's nameservers didn't answer as it should.
-  Resolvers that get no answer from it either have to try another one, which makes the zone slower.
+  Resolvers that get no answer from it have to try another one, which makes the zone slower.
   - Nameserver ns2.signed.tests. (10.3.0.3): at least one query wasn't answered (no answer, timed out).
 
-[Warning] At least one nameserver serves the zone signed, but at least one other doesn't serve it fully signed.
+[Warning] At least one nameserver serves the zone signed, and at least one doesn't.
   Resolvers don't check this as long as the parent zone has no DS record that they use, so nothing fails because of it now. This can happen when more than one DNS provider serves the zone and not all of them sign it, or while signing is being turned on or off.
   - Nameserver ns2.signed.tests. (10.3.0.2): there are no DNSKEY records.
 
 [Note] At least one nameserver serves the zone signed, but the parent zone has no DS record for it.
   Resolvers only check a zone's signatures when the parent zone has a DS record for it.
 
-[OK] The delegation has the same nameservers as the zone's own NS records on every nameserver that returned those.
+[OK] On every nameserver that returned NS records, the zone's own NS records list the same nameservers as the delegation.
 
 [OK] The zone's DNSKEY records have a correct signature on every nameserver that was seen serving the zone signed.
 
@@ -38,11 +38,11 @@ Signature: An RRSIG record. It lets resolvers check that an answer comes from wh
 Parent zone: The zone one level up from yours. For example, the parent zone of example.com. is com.
 DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
 DNSKEY record: One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it.
-Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
 NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
+Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
 SOA record: A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too.
 Key tag: A number that's computed from a key and used to refer to it.
-Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them.
+Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.
 Digest: A fingerprint of a key. A DS record holds the digest of the key that it's for, and its digest type says how it's computed.
 
 Zones: 1 not protected yet.

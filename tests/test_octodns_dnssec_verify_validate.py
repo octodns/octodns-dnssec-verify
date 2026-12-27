@@ -4,6 +4,7 @@
 
 import subprocess
 import sys
+from base64 import b64encode
 from dataclasses import FrozenInstanceError
 from importlib.util import find_spec
 from unittest import SkipTest, TestCase
@@ -13,6 +14,7 @@ import dns.exception
 import dns.name
 import dns.rdata
 from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import ec
 
 # this imports dns.dnssec too, without the warnings that it gives
 from helpers import (
@@ -24,6 +26,7 @@ from helpers import (
     ZSK_TEXT,
     colliding_keys,
     ds_for,
+    lookalike_keys,
     make_key,
     rrset,
     sign,
@@ -43,6 +46,7 @@ from octodns_dnssec_verify.observe import (
 )
 from octodns_dnssec_verify.validate import (
     BAD_PROTOCOL,
+    CHECK_LIMIT,
     DNSKEY_SIGNATURE,
     DS_DIGEST_TYPE,
     DS_UNKNOWN,
@@ -51,11 +55,14 @@ from octodns_dnssec_verify.validate import (
     FORBIDDEN_ALGORITHM,
     INSECURE,
     INVALID,
+    MAX_KEYS,
+    MAX_SIGNATURES,
     NO_DS,
     NO_KEY,
     NO_MATCHING_KEY,
     NO_USABLE_DS,
     NOT_ANSWERED,
+    NOT_CHECKED,
     NOT_ZONE_KEY,
     REVOKED,
     SIGNATURE_UNVERIFIABLE,
@@ -535,6 +542,156 @@ class TestSignatures(ValidateTestCase):
         # any key will do for the others
         facts = self.validate(signed_server((a, b), (a,), (b,)), ds)
         self.assert_chain((VALIDATES,), facts)
+
+
+class TestLimits(ValidateTestCase):
+    def setUp(self):
+        # always the same key, the order that it and others are tried in
+        # depends on it
+        private = ec.derive_private_key(50387, ec.SECP256R1())
+        self.ksk = (
+            private,
+            dns.dnssec.make_dnskey(private.public_key(), 13, 257),
+        )
+        self.zsk = make_key(flags=256)
+        self.ds = [ds_for(ZONE, self.ksk)]
+        observed = signed_server((self.ksk, self.zsk), (self.ksk,), (self.zsk,))
+        self.good = observed.soa.rrsig[0].to_text()
+        self.dnskey_rrsig = observed.dnskey.rrsig[0].to_text()
+
+    def bad(self, text, count, expiration='20260131000000'):
+        # signatures by the same key, each another one, that don't check out
+        fields = text.replace('20260131000000', expiration).split()[:8]
+        for i in range(count):
+            signature = b64encode(bytes([i + 1]) * 64).decode()
+            yield f'{" ".join(fields)} {signature}'
+
+    def server(self, soa_rrsigs, **kwargs):
+        return server(
+            **{
+                'dnskeys': [self.ksk[1].to_text(), self.zsk[1].to_text()],
+                'dnskey_rrsigs': (self.dnskey_rrsig,),
+                'soa_rrsigs': tuple(soa_rrsigs),
+                **kwargs,
+            }
+        )
+
+    def test_bounded(self):
+        # many keys with one key tag and many signatures with it
+        keys = lookalike_keys(self.ksk, 60)
+        observed = self.server(
+            self.bad(self.dnskey_rrsig.replace('DNSKEY', 'SOA'), 60),
+            dnskeys=[key.to_text() for key in keys],
+            dnskey_rrsigs=tuple(self.bad(self.dnskey_rrsig, 60)),
+        )
+        with patch(
+            'dns.dnssec.validate_rrsig', wraps=dns.dnssec.validate_rrsig
+        ) as mock:
+            facts = self.validate(observed, [ds_for(ZONE, (None, keys[-1]))])
+        # for the DNSKEY and the SOA RRset
+        self.assertEqual(2 * MAX_SIGNATURES * MAX_KEYS, mock.call_count)
+        (found,) = facts.servers
+        self.assertEqual(60, len(found.dnskey_signatures))
+        self.assertEqual(
+            {NOT_CHECKED}, {s.result for s in found.dnskey_signatures}
+        )
+        self.assert_chain((UNKNOWN, CHECK_LIMIT), facts)
+
+    def test_signatures(self):
+        # the good one is the last that's checked
+        rrsigs = [*self.bad(self.good, MAX_SIGNATURES - 1), self.good]
+        facts = self.validate(self.server(rrsigs), self.ds)
+        self.assert_chain((VALIDATES,), facts)
+        self.assertFalse(
+            any(s.limited for s in facts.servers[0].soa_signatures)
+        )
+        # and then the first that isn't
+        rrsigs = [*self.bad(self.good, MAX_SIGNATURES), self.good]
+        facts = self.validate(self.server(rrsigs), self.ds)
+        signature = facts.servers[0].soa_signatures[-1]
+        self.assertEqual((), signature.results)
+        self.assertTrue(signature.limited)
+        self.assertEqual(NOT_CHECKED, signature.result)
+        self.assert_chain((UNKNOWN, CHECK_LIMIT), facts)
+        # one that did check out is enough whatever the others are
+        facts = self.validate(self.server(reversed(rrsigs)), self.ds)
+        self.assert_chain((VALIDATES,), facts)
+
+    def test_dont_count(self):
+        # expired ones come last, those by no usable key don't take a check
+        for others in (
+            list(self.bad(self.good, MAX_SIGNATURES + 1, '20260102000000')),
+            list(self.bad(f'SOA {DSA_RRSIG}', MAX_SIGNATURES + 1)),
+        ):
+            facts = self.validate(self.server([*others, self.good]), self.ds)
+            self.assert_chain((VALIDATES,), facts)
+
+    def test_expired_not_checked(self):
+        # all of them expired, that's a failure whether they check out or not
+        facts = self.validate(
+            self.server(
+                self.bad(self.good, MAX_SIGNATURES + 1, '20260102000000')
+            ),
+            self.ds,
+        )
+        self.assertIn(
+            NOT_CHECKED, {s.result for s in facts.servers[0].soa_signatures}
+        )
+        self.assert_chain((FAILS, SOA_SIGNATURE), facts)
+
+    def test_keys(self):
+        # keys are tried in order, the one that signs is first or last
+        lookalikes = lookalike_keys(self.ksk, 200)
+        for others, signer_tried in (
+            (lookalikes[-MAX_KEYS:], True),
+            (lookalikes[:MAX_KEYS], False),
+        ):
+            served = (self.ksk, self.zsk, *((None, other) for other in others))
+            observed = signed_server(served, (self.ksk,), (self.zsk,))
+            facts = self.validate(observed, self.ds)
+            (signature,) = facts.servers[0].dnskey_signatures
+            self.assertEqual(MAX_KEYS, len(signature.results))
+            self.assertTrue(signature.limited)
+            self.assertEqual(
+                VALID if signer_tried else NOT_CHECKED, signature.result
+            )
+            self.assert_chain(
+                (VALIDATES,) if signer_tried else (UNKNOWN, CHECK_LIMIT), facts
+            )
+
+            # a DS for one that was tried, it isn't by that so it fails
+            # whatever the ones that weren't are, and one for one of those
+            tried = [key.rdata for key, _ in signature.results]
+            for other in others:
+                facts = self.validate(observed, [ds_for(ZONE, (None, other))])
+                self.assert_chain(
+                    (
+                        (FAILS, DNSKEY_SIGNATURE)
+                        if other in tried
+                        else (UNKNOWN, CHECK_LIMIT)
+                    ),
+                    facts,
+                )
+
+    def test_proven_failure(self):
+        # that the DNSKEY records' weren't all checked doesn't hide that the
+        # SOA record's has expired
+        observed = self.server(
+            self.bad(self.good, 1, '20260102000000'),
+            dnskey_rrsigs=(
+                *self.bad(self.dnskey_rrsig, MAX_SIGNATURES),
+                self.dnskey_rrsig,
+            ),
+        )
+        facts = self.validate(observed, self.ds)
+        self.assert_chain((FAILS, SOA_SIGNATURE), facts)
+        # another server that validates doesn't make up for one that can't be
+        # told
+        limited = self.server([*self.bad(self.good, MAX_SIGNATURES), self.good])
+        good = self.server([self.good], name=NS2, address=ADDR2)
+        facts = self.validate((good, limited), self.ds)
+        self.assertEqual(UNKNOWN, facts.any_digest)
+        self.assertEqual(UNKNOWN, facts.strongest_digest)
 
 
 class TestDs(ValidateTestCase):

@@ -4,6 +4,7 @@
 
 import warnings
 from contextlib import contextmanager
+from random import Random
 from unittest.mock import patch
 
 import dns.exception
@@ -259,6 +260,22 @@ def colliding_keys():
         if tag in seen:
             return seen[tag], new
         seen[tag] = new
+
+
+def lookalike_keys(key, count):
+    '''
+    DNSKEY rdatas with the same algorithm, flags and key tag as a key from
+    :func:`make_key`, sorted. A key tag is a sum over 16 bit words, so putting
+    those in another order keeps it. They aren't keys anything can sign with.
+    '''
+    public_key = key[1].key
+    words = [public_key[i : i + 2] for i in range(0, len(public_key), 2)]
+    shuffle = Random(50387).shuffle
+    ret = set()
+    while len(ret) < count:
+        shuffle(words)
+        ret.add(key[1].replace(key=b''.join(words)))
+    return sorted(ret - {key[1]})
 
 
 def ds_for(zone_name, key, digest_type=2):

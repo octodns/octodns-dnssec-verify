@@ -3,6 +3,7 @@
 #
 
 import warnings
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from hashlib import sha1, sha256, sha384
 
@@ -35,6 +36,18 @@ SUPPORTED_ALGORITHMS = frozenset((8, 10, 13, 14, 15, 16))
 #: worked out.
 FORBIDDEN_ALGORITHMS = frozenset((5, 7))
 
+# Limits on the signature checks made for each RRset a server serves. A zone can
+# have many keys that share a key tag and many signatures with it, and checking
+# every combination is a lot of work (KeyTrap, CVE-2023-50387). Resolvers have
+# limited it since: Unbound to 8 checks an RRset, BIND to 16 a fetch and
+# PowerDNS Recursor to 2 keys that share a key tag. What isn't checked for
+# these is never taken for valid or invalid.
+#: The signatures that are checked, current ones first. Those that no usable key
+#: has the key tag and algorithm of don't take a check and don't count.
+MAX_SIGNATURES = 8
+#: The keys that each one is checked with.
+MAX_KEYS = 2
+
 # The DS digest types that can be computed, a higher number is a stronger one
 _DIGESTS = {1: sha1, 2: sha256, 4: sha384}
 _SHA1_DIGEST = 1
@@ -65,6 +78,9 @@ VALID = 'valid'
 INVALID = 'invalid'
 #: The cryptography here can't check it, it never counts as valid.
 UNVERIFIABLE = 'unverifiable'
+#: It wasn't checked, or not with every key it may be by, for
+#: :data:`MAX_SIGNATURES` or :data:`MAX_KEYS`. It never counts as valid.
+NOT_CHECKED = 'not-checked'
 #: No key that validators would use has its key tag and algorithm.
 NO_KEY = 'no-key'
 
@@ -92,6 +108,9 @@ DS_DIGEST_TYPE = 'ds-digest-type'
 NOT_ANSWERED = 'not-answered'
 #: UNKNOWN, it takes a signature that can't be checked here.
 SIGNATURE_UNVERIFIABLE = 'signature-unverifiable'
+#: UNKNOWN, it takes a signature that wasn't checked for
+#: :data:`MAX_SIGNATURES` or :data:`MAX_KEYS`.
+CHECK_LIMIT = 'check-limit'
 #: FAILS, its SOA or DNSKEY records are missing or aren't signed at all.
 UNSIGNED = 'unsigned'
 #: FAILS, it serves no usable key that a DS record matches.
@@ -136,18 +155,27 @@ class Signature:
     expiration: int
     #: Whether that period includes the time it's judged at.
     current: bool
-    #: Each usable key with its key tag and algorithm, there can be several,
-    #: and :data:`VALID`, :data:`INVALID` or :data:`UNVERIFIABLE`. It's
-    #: checked as of a time in its validity period, see :attr:`current`.
+    #: The usable keys with its key tag and algorithm that it was checked with,
+    #: there can be several, and :data:`VALID`, :data:`INVALID` or
+    #: :data:`UNVERIFIABLE`. It's checked as of a time in its validity period,
+    #: see :attr:`current`.
     results: tuple[tuple[Key, str], ...] = ()
+    #: Whether there are more such keys that it wasn't checked with, for
+    #: :data:`MAX_SIGNATURES` or :data:`MAX_KEYS`.
+    limited: bool = False
 
     @property
     def result(self):
         '''
-        The best of :attr:`results`, :data:`NO_KEY` when there are none.
+        :data:`VALID` when it is with one of the keys, else
+        :data:`NOT_CHECKED` when it's :attr:`limited`, else
+        :data:`UNVERIFIABLE` when it is with one of them, else
+        :data:`INVALID`. :data:`NO_KEY` when there are no keys for it.
         '''
         results = {result for _, result in self.results}
-        for result in (VALID, UNVERIFIABLE, INVALID):
+        if self.limited:
+            results.add(NOT_CHECKED)
+        for result in (VALID, NOT_CHECKED, UNVERIFIABLE, INVALID):
             if result in results:
                 return result
         return NO_KEY
@@ -207,6 +235,7 @@ class ServerFacts:
     #: those are worth. None when it didn't answer enough to tell.
     signed: bool | None
     keys: tuple[Key, ...] = ()
+    #: Current ones first, as those over the SOA record.
     dnskey_signatures: tuple[Signature, ...] = ()
     soa_signatures: tuple[Signature, ...] = ()
     #: How validators that use DS records of any digest type see it.
@@ -301,26 +330,45 @@ def _check(rrset, rrsig, key):
     return VALID
 
 
+def _usable_by_tag(keys):
+    # the usable keys by what a signature says about the key that made it
+    ret = defaultdict(set)
+    for key in keys:
+        if key.problem is None:
+            ret[(key.key_tag, key.algorithm)].add(key)
+    return ret
+
+
 def _signatures(answer, keys, now):
     if answer is None or not answer.rrset:
         return ()
-    return tuple(
-        Signature(
-            key_tag=rrsig.key_tag,
-            algorithm=rrsig.algorithm,
-            inception=rrsig.inception,
-            expiration=rrsig.expiration,
-            current=rrsig.inception <= now <= rrsig.expiration,
-            results=tuple(
-                (key, _check(answer.rrset, rrsig, key))
-                for key in keys
-                if key.problem is None
-                and (key.key_tag, key.algorithm)
-                == (rrsig.key_tag, rrsig.algorithm)
-            ),
+    by_tag = _usable_by_tag(keys)
+    ret = []
+    checked = 0
+    # ones that are left over, expired, mustn't use up the limit
+    for current, rrsig in sorted(
+        ((r.inception <= now <= r.expiration, r) for r in answer.rrsig or ()),
+        key=lambda pair: not pair[0],
+    ):
+        candidates = by_tag[(rrsig.key_tag, rrsig.algorithm)]
+        tried = []
+        if candidates and checked < MAX_SIGNATURES:
+            checked += 1
+            tried = sorted(candidates, key=lambda key: key.rdata)[:MAX_KEYS]
+        ret.append(
+            Signature(
+                key_tag=rrsig.key_tag,
+                algorithm=rrsig.algorithm,
+                inception=rrsig.inception,
+                expiration=rrsig.expiration,
+                current=current,
+                results=tuple(
+                    (key, _check(answer.rrset, rrsig, key)) for key in tried
+                ),
+                limited=len(tried) < len(candidates),
+            )
         )
-        for rrsig in answer.rrsig or ()
-    )
+    return tuple(ret)
 
 
 def _signed(server):
@@ -422,19 +470,22 @@ def signed_by(signatures, keys):
     :param keys: The keys that count.
     :type keys: collection of Key
 
-    :return: :data:`VALID` when one does, :data:`UNVERIFIABLE` when that
-             depends on a signature that can't be checked, else
-             :data:`INVALID`.
+    :return: :data:`VALID` when one does, else :data:`NOT_CHECKED` or
+             :data:`UNVERIFIABLE` when that depends on a signature that wasn't
+             or can't be checked, else :data:`INVALID`.
     :rtype: str
     '''
-    results = {
-        result
-        for signature in signatures
-        if signature.current
-        for key, result in signature.results
-        if key in keys
-    }
-    for result in (VALID, UNVERIFIABLE):
+    by_tag = _usable_by_tag(keys)
+    results = set()
+    for signature in signatures:
+        if not signature.current:
+            continue
+        candidates = by_tag[(signature.key_tag, signature.algorithm)]
+        found = [r for key, r in signature.results if key in candidates]
+        results.update(found)
+        if signature.limited and len(found) < len(candidates):
+            results.add(NOT_CHECKED)
+    for result in (VALID, NOT_CHECKED, UNVERIFIABLE):
         if result in results:
             return result
     return INVALID
@@ -462,6 +513,8 @@ def _server_chain(server, ds):
     soa = signed_by(server.soa_signatures, server.keys)
     if soa == INVALID:
         return Chain(FAILS, SOA_SIGNATURE)
+    if NOT_CHECKED in (dnskey, soa):
+        return Chain(UNKNOWN, CHECK_LIMIT)
     if UNVERIFIABLE in (dnskey, soa):
         return Chain(UNKNOWN, SIGNATURE_UNVERIFIABLE)
     return Chain(VALIDATES)

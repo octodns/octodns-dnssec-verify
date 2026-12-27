@@ -68,10 +68,12 @@ The computer that you run it on has to be able to send DNS queries to any namese
 
 ### Enable DNSSEC safely
 
-If the only DS record that resolvers can use for your zone doesn't match what your nameservers serve, the zone fails for everyone who uses a validating resolver. To avoid that, publish the DS record last:
+If the only DS record that resolvers can use for your zone doesn't match what your nameservers serve, the zone fails for everyone who uses a validating resolver. To avoid that, publish the DS record last.
+
+These steps are for a zone whose parent zone has no DS record yet:
 
 1. Turn on signing at your DNS provider. The zone keeps working as before, because resolvers don't check signatures without a DS record.
-1. Run `octodns-dnssec-verify` for the zone until it shows `First DS: go`. Until then, it lists what's in the way. This needs a DNS provider that reports the zone's keys to octoDNS. With one that doesn't, the zone stays at `Not protected yet` without a `First DS` section, and the output says so.
+1. Run `octodns-dnssec-verify` for the zone until it shows `First DS: go`. Until then, it lists what's in the way. This needs a DNS provider that reports the zone's keys to octoDNS. With one that doesn't, the zone stays at `Not protected yet` without a `First DS` section, and the output says so. Some zones never get a go, such as ones on the same nameservers as their parent zone and ones that several DNS providers sign. See [Limits](#limits).
 1. Publish the DS record that it lists at your registrar.
 1. Run the command again until the zone's status is `Secure`. It can take a while for the parent zone to have the record.
 
@@ -118,7 +120,7 @@ At the end, the output explains the terms that it uses.
 
 | Exit status | Meaning |
 |---|---|
-| 0 | No zone is broken, and all of them could be checked. |
+| 0 | No zone is broken, and none failed to be checked. |
 | 1 | At least one zone is broken. |
 | 2 | No zone was found to be broken, but at least one couldn't be checked, the arguments or the config are invalid, or the output couldn't be written. |
 
@@ -165,7 +167,7 @@ Zones that are `pending`, `insecure`, `undelegated`, or `unverified` don't chang
 - `error`: Why the zone couldn't be checked, or `null`. If there's an error, `verdict` and `first_ds` are `null` and `findings` is empty.
 - `verdict`: The zone's status, with `status`, `reasons`, `title`, `summary`, and `details`.
 - `findings`: What each check found, the most severe first, with `check`, `status`, `code`, `title`, `summary`, `meaning`, and `details`. The `status` is `problem`, `warning`, `skipped`, `info`, or `ok`.
-- `first_ds`: Whether the zone is ready for its first DS record, with `go`, `summary`, `meaning`, `records`, `details`, and `notes`. It's `null` if the parent zone has a DS record already, or if your DNS provider doesn't report the zone's keys.
+- `first_ds`: Whether the zone is ready for its first DS record, with `go`, `summary`, `meaning`, `records`, `details`, and `notes`. It's `null` if the parent zone has a DS record already. It's also `null` if octoDNS gets no DS record from your DNS provider and knows of nothing at the provider that's in the way of one. If it does know of something, such as that the provider isn't signing the zone, `go` is `false` and `details` says what, even without any keys.
 - `glossary`: The terms that the texts use and what they mean.
 
 Zones are listed by their IDNA-encoded names. A name that isn't in the config is listed the way you gave it. All names and texts are escaped so that they're safe to print: a control character becomes a backslash and its decimal code, such as `\027`, and a backslash in a zone name or an error is doubled.
@@ -195,7 +197,7 @@ In scripts, go by `status`, `reasons`, `check`, `code`, and `go`. The texts can 
 
 ### Lookup methods
 
-- `resolver`: Your system's resolver finds the parent zone's nameservers. The command then asks those directly for the delegation, so that part is always current. The DS records and the nameservers' addresses come from the resolver, which can have them cached. A DS record that you just published or removed may not show up yet. This is the default.
+- `resolver`: Your system's resolver finds the parent zone's nameservers. The command then asks the ones that the resolver found directly for the delegation. The DS records and the nameservers' addresses come from the resolver, which can have them cached. A DS record that you just published or removed may not show up yet. This is the default.
 - `authoritative`: Finds all of these by asking authoritative servers, starting at the root. Use it to see changes right away.
 
 The zone's own nameservers are always asked directly.
@@ -203,9 +205,10 @@ The zone's own nameservers are always asked directly.
 ### Limits
 
 - **What secure means**: `Secure` is about the zone's DNSKEY and SOA records at the time of the check. The SOA record stands in for the rest of the zone. The status is for up-to-date resolvers, which don't use algorithms 5 and 7, because those use SHA-1.
-- **Zones on the same nameservers as their parent zone**: When the parent zone's nameservers serve your zone too, they answer for your zone instead of returning the delegation. Which nameservers the parent zone has for your zone can't be seen, so its status is never `Secure` and a first DS record never gets a go. This is a limit of the check. It's common, and it isn't a sign of a problem. Compare the nameservers at your registrar with the ones in your zone yourself.
+- **Zones on the same nameservers as their parent zone**: When the parent zone's nameservers serve your zone too, they answer for your zone instead of returning the delegation. Which nameservers the parent zone has for your zone can't be seen, so your zone's status is never `Secure` and a first DS record never gets a go. This is a limit of the check. It's common, and it isn't a sign of a problem. Compare the nameservers at your registrar with the ones in your zone yourself.
 - **IPv6 or IPv4 not available**: If your computer has no route to any of the nameservers' IPv6 addresses, those of nameservers that answered every query at an IPv4 address are left out of the result. The same goes for IPv4. The output says so, except with `--brief`. To check those addresses too, run the command on a computer that can reach them. An address that has a route but doesn't answer in time isn't left out, and can leave the zone `Not verified`.
-- **Several DNS providers that sign the same zone**: A first DS record only gets a go when all nameservers serve the same keys. If each provider signs with its own keys only, that never happens. octoDNS doesn't coordinate keys between providers, so you have to set that up yourself. There's also no go while any of the providers isn't ready for a DS record, or its state can't be looked up.
+- **Several DNS providers that can sign the same zone**: A first DS record never gets a go when octoDNS manages the zone's signing at more than one DNS provider, because octoDNS doesn't coordinate keys between them. Its own `octodns-dnssec` command has no DS record to publish for such a zone either. If only one of them signs the zone, name that one in the zone's `dnssec.targets`. The zone's nameservers and keys are checked all the same.
+- **Nameservers that serve different keys**: For a go, each DS record has to work on every nameserver, and resolvers have to be able to check each nameserver's signatures with the keys from any of the others. An extra key that only one nameserver serves and that signs nothing isn't in the way, although the `dnskey-consistent` check says `different`. Nameservers that each sign with their own keys, without serving the others', never get a go.
 - **Many nameservers**: All nameservers that the parent zone lists are asked. Ones that only the zone itself lists are asked up to a total of 32.
 
 ### Development

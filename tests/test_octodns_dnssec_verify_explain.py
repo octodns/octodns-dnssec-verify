@@ -12,9 +12,11 @@ from json import dumps
 from os import environ
 from pathlib import Path
 from string import Formatter
+from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
+import dns.dnssectypes
 import dns.exception
 import dns.name
 
@@ -168,7 +170,7 @@ class TestGolden(TestCase):
     def assert_golden(self, name, evaluation):
         path = GOLDEN / f'{name}.txt'
         text = '\n'.join(lines(explain(evaluation))) + '\n'
-        if environ.get('UPDATE_GOLDEN'):
+        if environ.get('UPDATE_GOLDEN') == '1':
             path.write_text(text)
         self.assertEqual(path.read_text(), text)
 
@@ -179,6 +181,20 @@ class TestGolden(TestCase):
             set(re.findall(r'assert_golden\(\s*\'([a-z0-9-]+)\'', source)),
             {path.stem for path in GOLDEN.iterdir()},
         )
+
+    def test_update(self):
+        # only when that's asked for
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'secure.txt'
+            path.write_text('something else')
+            for value in ('', '0'):
+                with (
+                    patch.dict(environ, {'UPDATE_GOLDEN': value}),
+                    patch(f'{__name__}.GOLDEN', Path(directory)),
+                    self.assertRaises(AssertionError),
+                ):
+                    self.assert_golden('secure', look_up(ns1(), ns2()))
+                self.assertEqual('something else', path.read_text())
 
     def test_secure(self):
         self.assert_golden('secure', look_up(ns1(), ns2()))
@@ -469,6 +485,19 @@ class TestVocabulary(TestCase):
             },
         )
         self.assertEqual(set(checks.STATUSES), set(texts.FINDING_STATUSES))
+
+    def test_numbers(self):
+        # all that there are but for the ones that no zone is signed with
+        algorithms = dns.dnssectypes.Algorithm
+        self.assertEqual(
+            {int(a) for a in algorithms if a < 17}
+            - {algorithms.DH, algorithms.ECC},
+            set(texts.ALGORITHMS),
+        )
+        self.assertEqual(
+            {int(digest) for digest in dns.dnssectypes.DSDigest} - {0},
+            set(texts.DIGEST_TYPES),
+        )
 
     def test_ds_reasons(self):
         self.assertEqual(

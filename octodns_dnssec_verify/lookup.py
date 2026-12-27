@@ -42,6 +42,7 @@ except ImportError as e:
 __all__ = (
     'EDNS_PAYLOAD',
     'QUERY_TIMEOUT',
+    'Addresses',
     'Delegation',
     'NotDelegatedError',
     'find_delegation',
@@ -81,6 +82,20 @@ class Delegation(
     - **shared**: True when the parent's servers serve the zone as well and
       answered from its apex, so that the parent's side of the delegation
       can't be seen on its own.
+    '''
+
+    __slots__ = ()
+
+
+class Addresses(namedtuple('Addresses', ('addresses', 'error'))):
+    '''
+    What looking up a nameserver's addresses found.
+
+    - **addresses**: The addresses found, IPv4 before IPv6, a list of str.
+    - **error**: The :class:`dns.exception.DNSException` that kept the IPv4 or
+      the IPv6 addresses from being looked up, so that there may be more of
+      them, the one for IPv4 when both failed. None when neither did, then an
+      empty **addresses** means it has none.
     '''
 
     __slots__ = ()
@@ -299,12 +314,10 @@ def nameserver_addresses(zone_name, ns_name, method='resolver'):
                    servers.
     :type method: str
 
-    :return: The addresses, IPv4 before IPv6, empty if it has none. When only
-             one of the two lookups worked, what that one found.
-    :rtype: list[str]
+    :return: The addresses and, when a lookup failed, why. Failing doesn't
+             raise.
+    :rtype: Addresses
 
-    :raises dns.exception.DNSException: When a lookup failed and no addresses
-                                        were found.
     :raises ValueError: When ``method`` isn't a known lookup method.
     '''
     _check_method(method)
@@ -321,10 +334,9 @@ def nameserver_addresses(zone_name, ns_name, method='resolver'):
         except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
             continue
         except dns.exception.DNSException as e:
-            error = e
-    if not addresses and error is not None:
-        raise error
-    return addresses
+            if error is None:
+                error = e
+    return Addresses(addresses, error)
 
 
 def _resolver_parent_servers(name):
@@ -345,13 +357,13 @@ def _resolver_parent_servers(name):
         parent = parent.parent()
     addresses = []
     for rdata in answer:
-        try:
-            addresses.extend(nameserver_addresses(name.to_text(), rdata.target))
-        except dns.exception.DNSException as e:
+        found = nameserver_addresses(name.to_text(), rdata.target)
+        addresses.extend(found.addresses)
+        if found.error is not None:
             log.info(
-                'lookup: couldn\'t look up the addresses of %s: %s',
+                'lookup: couldn\'t look up all of the addresses of %s: %s',
                 rdata.target,
-                e,
+                found.error,
             )
     if not addresses:
         raise dns.exception.DNSException(

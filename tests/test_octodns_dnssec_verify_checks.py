@@ -711,7 +711,9 @@ class TestDelegation(ChecksTestCase):
 
     def test_shared(self):
         # all of the parent's servers serve the zone too
-        delegation = Delegation(PARENT, [NS1, NS2], {}, True, [NS1])
+        delegation = Delegation(
+            PARENT, [NS1, NS2], {}, True, [NS1], True, good().address
+        )
         found, _ = self.run_checks(delegation=delegation)
         self.assert_finding(INFO, SHARED, found['delegation'])
         # one isn't known to

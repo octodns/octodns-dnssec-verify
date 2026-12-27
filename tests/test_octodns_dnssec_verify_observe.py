@@ -2,6 +2,7 @@
 #
 #
 
+import errno
 from dataclasses import FrozenInstanceError
 from importlib.util import find_spec
 from unittest import SkipTest, TestCase
@@ -198,7 +199,9 @@ class TestObserve(ObserveTestCase):
             # its UDP response is truncated, it answers over TCP
             **signed_server(ADDR2, ns=(NS1, ELSEWHERE), tc=True),
             # the IPv6 address can't be reached from here
-            (ADDR1_6, ZONE, 'SOA'): OSError(101, 'Network is unreachable'),
+            (ADDR1_6, ZONE, 'SOA'): OSError(
+                errno.ENETUNREACH, 'Network is unreachable'
+            ),
         }
         seen, servers, resolve_mock, logs = self.observe(replies)
         # the system's resolver isn't used at all
@@ -656,147 +659,347 @@ class TestObserve(ObserveTestCase):
         self.assert_statuses([(NS1, ADDR1, OK)], seen)
         self.assertEqual(Answer(), seen.servers[0].ns)
 
+    def shared(
+        self,
+        parents,
+        delegated=None,
+        glue=None,
+        apex=None,
+        own=('ns.tests.',),
+        replies=None,
+        resolve=None,
+        method='resolver',
+    ):
+        # The parent's nameservers, names to addresses, all have the zone with
+        # own as its nameservers. The parent is delegated to delegated and has
+        # apex in its own NS records, both are all of them if not given.
+        names = list(parents)
+        every = {
+            (address, 'tests.', 'NS'): {
+                'aa': True,
+                'answer': [rrset('tests.', 'NS', *(apex or names))],
+            }
+            for addresses in parents.values()
+            for address in addresses
+        }
+        for addresses in parents.values():
+            for address in addresses:
+                every.update(signed_server(address, ns=own))
+        answers = {
+            ('.', 'NS'): ['root.'],
+            ('root.', 'A'): [ROOT],
+            ('tests.', 'NS'): apex or names,
+        }
+        for name, addresses in parents.items():
+            every[(ROOT, name, 'A')] = {
+                'aa': True,
+                'answer': [
+                    rrset(name, 'A', *(a for a in addresses if ':' not in a))
+                ],
+            }
+            every[(ROOT, name, 'AAAA')] = {'aa': True}
+            for rdtype, v6 in (('A', False), ('AAAA', True)):
+                found = [a for a in addresses if (':' in a) == v6]
+                if found:
+                    answers[(name, rdtype)] = found
+        every[(ROOT, 'tests.', 'NS')] = dns_referral(
+            'tests.', delegated or names, glue or {'ns.tests.': [TLD]}
+        )
+        # dnspython shuffles the records, the first server is to be asked first
+        with patch('random.shuffle'):
+            seen, servers, _, _ = self.observe(
+                {**every, **(replies or {})},
+                method,
+                {**answers, **(resolve or {})},
+            )
+        self.assertTrue(seen.shared)
+        return seen, [(a, name, r) for _, a, name, r in servers.asked]
+
+    def assert_unseen(self, expected, seen):
+        self.assertEqual(
+            expected, [name.to_text() for name in seen.parent_errors]
+        )
+        self.assertTrue(seen.delegation_unseen)
+
+    def refers(self, address):
+        # what one of the parent's servers has that doesn't have the zone
+        referral = dns_referral(ZONE, ['old.tests.'], {})
+        return {(address, ZONE, r): referral for r in ('SOA', 'NS')}
+
+    THREE = {
+        'ns.tests.': [TLD],
+        'nsb.tests.': ['10.8.0.2'],
+        'nsc.tests.': ['10.8.0.3'],
+    }
+
     def test_shared(self):
-        # the parent's servers serve the zone too and answer for its apex
-        ns = dns.name.from_text('ns.tests.')
+        # all of the parent's servers serve the zone, they count like its own
+        ns, nsb, nsc = (dns.name.from_text(n) for n in self.THREE)
+        for method in ('resolver', 'authoritative'):
+            seen, _ = self.shared(self.THREE, method=method)
+            self.assert_statuses(
+                [(ns, TLD, OK), (nsb, '10.8.0.2', OK), (nsc, '10.8.0.3', OK)],
+                seen,
+            )
+            self.assertEqual(
+                [(True, False), (False, True), (False, True)],
+                [(s.in_parent, s.of_parent) for s in seen.servers],
+            )
+            self.assertEqual({}, seen.parent_errors)
+            self.assertFalse(seen.delegation_unseen)
+
+        # by hand, each thing that isn't known
+        known = Delegation(ns, [NS1], {}, True, [NS1], True, ADDR1)
+        for delegation, unseen in (
+            (known, False),
+            (known._replace(shared=False, parent_delegated=False), False),
+            (known._replace(parent_nameservers=()), True),
+            (known._replace(parent_delegated=False), True),
+            # who answered wasn't asked as one of the zone's
+            (known._replace(answered_by=ADDR2), True),
+        ):
+            seen = ZoneObservation(
+                ZONE,
+                delegation=delegation,
+                servers=(ServerObservation(NS1, ADDR1),),
+            )
+            self.assertEqual(unseen, seen.delegation_unseen, delegation)
+
+    def test_shared_parent_names(self):
+        # One that refers the zone elsewhere is only in the parent's own NS
+        # records, or only in its delegation. With the resolver that has the
+        # former, and neither.
+        two = {n: self.THREE[n] for n in ('ns.tests.', 'nsb.tests.')}
+        for kwargs in (
+            {'delegated': ['ns.tests.'], 'method': 'authoritative'},
+            {'delegated': ['ns.tests.']},
+            {
+                'delegated': ['ns.tests.'],
+                'resolve': {('tests.', 'NS'): ['ns.tests.']},
+            },
+            {'apex': ['ns.tests.'], 'method': 'authoritative'},
+            {'apex': ['ns.tests.']},
+        ):
+            seen, _ = self.shared(
+                two, replies=self.refers('10.8.0.2'), **kwargs
+            )
+            self.assert_unseen(['nsb.tests.'], seen)
+            (error,) = seen.parent_errors.values()
+            self.assertIn('doesn\'t serve the zone', error)
+            self.assertEqual({}, seen.nameserver_errors)
+            self.assertEqual([TLD], [s.address for s in seen.servers])
+
+        # the names in another server's are followed too
+        seen, _ = self.shared(
+            self.THREE,
+            delegated=['ns.tests.'],
+            apex=['ns.tests.', 'nsb.tests.'],
+            replies={
+                **self.refers('10.8.0.3'),
+                ('10.8.0.2', 'tests.', 'NS'): {
+                    'aa': True,
+                    'answer': [rrset('tests.', 'NS', 'nsc.tests.')],
+                },
+            },
+        )
+        self.assert_unseen(['nsc.tests.'], seen)
+
+        # what the parent is delegated to isn't known, or it can't be told what
+        # it has itself
+        seen, _ = self.shared(two, replies={(ROOT, 'tests.', 'NS'): None})
+        self.assert_unseen([], seen)
+        for reply in (
+            None,
+            {'aa': True},
+            {'answer': [rrset('tests.', 'NS', 'ns.tests.')]},
+            OSError('nope'),
+        ):
+            seen, _ = self.shared(
+                two, replies={('10.8.0.2', 'tests.', 'NS'): reply}
+            )
+            self.assert_unseen(['nsb.tests.'], seen)
+
+    def test_shared_parent_addresses(self):
+        # Each of them counts: one that only the referral to the parent has,
+        # one next to another that serves the zone, whether it refers it
+        # elsewhere, refuses or doesn't answer
+        other = '10.8.0.9'
+        one = {'ns.tests.': [TLD]}
+        both = {'ns.tests.': [TLD, other]}
+        for kwargs in (
+            {'parents': one, 'glue': both},
+            {'parents': one, 'glue': both, 'method': 'authoritative'},
+            {'parents': both},
+        ):
+            for replies in (
+                self.refers(other),
+                {(other, ZONE, 'SOA'): {'rcode': dns.rcode.REFUSED}},
+                {(other, ZONE, 'SOA'): None},
+            ):
+                seen, _ = self.shared(replies=replies, **kwargs)
+                self.assert_unseen(['ns.tests.'], seen)
+                self.assertEqual(
+                    [TLD, other], [s.address for s in seen.servers]
+                )
+        # they're fine when they serve it
+        seen, _ = self.shared(
+            one,
+            glue=both,
+            replies={
+                **signed_server(other, ns=('ns.tests.',)),
+                (other, 'tests.', 'NS'): {
+                    'aa': True,
+                    'answer': [rrset('tests.', 'NS', 'ns.tests.')],
+                },
+            },
+        )
+        self.assertFalse(seen.delegation_unseen)
+        self.assertEqual([TLD, other], [s.address for s in seen.servers])
+
+        # one that this host has no route to is set aside, that doesn't say
+        # that it serves the zone
+        seen, _ = self.shared(
+            {'ns.tests.': [TLD, ADDR1_6]},
+            replies={
+                (ADDR1_6, ZONE, 'SOA'): OSError(errno.ENETUNREACH, 'nope')
+            },
+        )
+        self.assertEqual([ADDR1_6], [s.address for s in seen.set_aside])
+        self.assert_unseen(['ns.tests.'], seen)
+
+        # there may be more, or there are none
+        for resolve in (
+            {('nsb.tests.', 'AAAA'): dns.exception.Timeout()},
+            {('nsb.tests.', 'A'): dns.resolver.NoAnswer()},
+        ):
+            seen, _ = self.shared(
+                {n: self.THREE[n] for n in ('ns.tests.', 'nsb.tests.')},
+                resolve=resolve,
+            )
+            self.assert_unseen(['nsb.tests.'], seen)
+
+        # another server has one that wasn't asked
+        for name in ('ns.tests.', 'old.tests.'):
+            seen, _ = self.shared(
+                one,
+                replies={
+                    (TLD, 'tests.', 'NS'): {
+                        'aa': True,
+                        'answer': [rrset('tests.', 'NS', 'ns.tests.', name)],
+                        'additional': [rrset(name, 'A', TLD, other)],
+                    }
+                },
+            )
+            self.assert_unseen([name], seen)
+
+    def test_shared_in_both(self):
+        # a nameserver of the parent that's in the zone's own NS records too
+        own = ('ns.tests.', 'nsb.tests.')
+        parents = {n: self.THREE[n] for n in own}
+        for replies in (
+            self.refers('10.8.0.2'),
+            {('10.8.0.2', ZONE, 'SOA'): {'rcode': dns.rcode.REFUSED}},
+            {('10.8.0.2', ZONE, 'SOA'): None},
+        ):
+            seen, _ = self.shared(parents, own=own, replies=replies)
+            self.assertEqual(2, len(seen.servers))
+            self.assertTrue(seen.servers[1].in_parent)
+            self.assert_unseen(['nsb.tests.'], seen)
+
+        # it's only in what another one has for the zone, it isn't asked twice
+        seen, asked = self.shared(
+            self.THREE,
+            replies={
+                **signed_server('10.8.0.3', ns=own),
+                ('10.8.0.2', ZONE, 'SOA'): {'rcode': dns.rcode.REFUSED},
+            },
+        )
+        self.assertEqual(
+            [(TLD, OK), ('10.8.0.3', OK), ('10.8.0.2', LAME)],
+            [(s.address, s.status) for s in seen.servers],
+        )
+        self.assert_unseen(['nsb.tests.'], seen)
+        self.assertEqual(1, asked.count(('10.8.0.2', ZONE, 'SOA')))
+
+    def test_shared_answered_by_another(self):
+        # a server for the zone above the parent has the parent and the zone,
+        # it's in neither's NS records
         seen, _, _, _ = self.observe(
             {
-                (TLD, ZONE, 'NS'): {
+                (ROOT, 'tests.', 'NS'): {
+                    'aa': True,
+                    'answer': [rrset('tests.', 'NS', 'ns.tests.')],
+                },
+                (ROOT, ZONE, 'NS'): {
                     'aa': True,
                     'answer': [rrset(ZONE, 'NS', 'ns.tests.')],
                 },
-                **signed_server(TLD, ns=(ns,)),
-            },
-            'resolver',
-            RESOLVE,
+                (ROOT, 'ns.tests.', 'A'): {
+                    'aa': True,
+                    'answer': [rrset('ns.tests.', 'A', TLD)],
+                },
+                (ROOT, 'ns.tests.', 'AAAA'): {'aa': True},
+                **signed_server(TLD, ns=('ns.tests.',)),
+                (TLD, 'tests.', 'NS'): {
+                    'aa': True,
+                    'answer': [rrset('tests.', 'NS', 'ns.tests.')],
+                },
+            }
         )
-        self.assertTrue(seen.shared)
-        self.assertEqual([ns], seen.delegation.nameservers)
-        self.assert_statuses([(ns, TLD, OK)], seen)
-        # it's the parent's only one
-        self.assertEqual([ns], seen.delegation.parent_nameservers)
+        self.assertEqual(
+            [(TLD, OK)], [(s.address, s.status) for s in seen.servers]
+        )
         self.assertEqual({}, seen.parent_errors)
-        self.assertFalse(seen.delegation_unseen)
+        self.assertEqual(ROOT, seen.delegation.answered_by)
+        self.assertTrue(seen.delegation_unseen)
 
-        # by hand, without knowing the parent's
-        for shared in (True, False):
-            seen = ZoneObservation(
-                ZONE, delegation=Delegation(ns, [NS1], {}, shared)
-            )
-            self.assertEqual(shared, seen.delegation_unseen)
-
-    def shared(self, own, resolve, replies):
-        # the first of the parent's three servers has the zone, with own as its
-        # nameservers
-        answers = {
-            ('tests.', 'NS'): ['ns.tests.', 'nsb.tests.', 'nsc.tests.'],
-            ('ns.tests.', 'A'): [TLD],
-            **resolve,
-        }
+    def test_shared_limit(self):
+        # all that are asked count, whatever they answered
         replies = {
-            (TLD, ZONE, 'NS'): {
-                'aa': True,
-                'answer': [rrset(ZONE, 'NS', *(str(n) for n in own))],
-            },
-            **signed_server(TLD, ns=own),
-            **replies,
+            **signed_server('10.8.0.2', ns=('ns.tests.', NS3)),
+            **self.refers('10.8.0.3'),
         }
-        # dnspython shuffles the records, the first server is to be asked first
-        with patch('random.shuffle'):
-            return self.observe(replies, 'resolver', answers)
-
-    def test_shared_parent_servers(self):
-        ns, nsb, nsc = (
-            dns.name.from_text(f'{n}.tests.') for n in ('ns', 'nsb', 'nsc')
-        )
-        both = {
-            ('nsb.tests.', 'A'): ['10.8.0.2'],
-            ('nsc.tests.', 'A'): ['10.8.0.3'],
-        }
-        serves = {
-            **signed_server('10.8.0.2', ns=(ns,)),
-            **signed_server('10.8.0.3', ns=(ns,)),
-        }
-        # all of them serve it, they count like its own
-        seen, _, _, _ = self.shared((ns,), both, replies=serves)
-        self.assert_statuses(
-            [(ns, TLD, OK), (nsb, '10.8.0.2', OK), (nsc, '10.8.0.3', OK)], seen
-        )
-        self.assertEqual(
-            [(True, False), (False, True), (False, True)],
-            [(s.in_parent, s.of_parent) for s in seen.servers],
-        )
-        self.assertEqual({}, seen.parent_errors)
-        self.assertFalse(seen.delegation_unseen)
-
-        # one that serves it at one address and may have others
-        seen, _, _, _ = self.shared(
-            (ns,),
-            {**both, ('nsc.tests.', 'AAAA'): dns.exception.Timeout()},
-            replies=serves,
-        )
-        self.assertFalse(seen.delegation_unseen)
-        self.assertEqual([nsc], list(seen.nameserver_errors))
-
-        # one refers to the delegation, the other has no addresses
-        refers = {
-            **signed_server('10.8.0.2', ns=(ns,)),
-            ('10.8.0.2', ZONE, 'SOA'): dns_referral(ZONE, ['old.tests.'], {}),
-        }
-        one = {('nsb.tests.', 'A'): ['10.8.0.2']}
-        seen, _, _, _ = self.shared((ns,), one, replies=refers)
-        self.assert_statuses([(ns, TLD, OK)], seen)
-        self.assertEqual([nsb, nsc], list(seen.parent_errors))
-        self.assertIn('doesn\'t serve the zone', seen.parent_errors[nsb])
-        self.assertEqual('it has no addresses', seen.parent_errors[nsc])
-        self.assertEqual({}, seen.nameserver_errors)
-        self.assertTrue(seen.delegation_unseen)
-
-        # there are too many
-        with patch('octodns_dnssec_verify.observe.MAX_NAMESERVERS', 2):
-            seen, _, _, _ = self.shared((ns,), both, replies=serves)
-        self.assert_statuses([(ns, TLD, OK), (nsb, '10.8.0.2', OK)], seen)
-        self.assertEqual(
-            {nsc: 'it wasn\'t asked, the zone has more than 2 nameservers'},
-            seen.parent_errors,
-        )
-        self.assertTrue(seen.delegation_unseen)
-
-    def test_shared_listed_later(self):
-        # one of the parent's servers that doesn't serve the zone is in the NS
-        # records of another one that does, so it's supposed to. It's not asked
-        # twice.
-        ns, nsb, nsc = (
-            dns.name.from_text(f'{n}.tests.') for n in ('ns', 'nsb', 'nsc')
-        )
-        seen, servers, _, _ = self.shared(
-            (ns,),
-            {
-                ('nsb.tests.', 'A'): ['10.8.0.2'],
-                ('nsc.tests.', 'A'): ['10.8.0.3'],
-            },
-            replies={
-                ('10.8.0.2', ZONE, 'SOA'): {'rcode': dns.rcode.REFUSED},
-                **signed_server('10.8.0.3', ns=(ns, nsb)),
-            },
-        )
-        self.assert_statuses(
-            [(ns, TLD, OK), (nsc, '10.8.0.3', OK), (nsb, '10.8.0.2', LAME)],
-            seen,
-        )
-        self.assertEqual([nsb], list(seen.parent_errors))
-        self.assertTrue(seen.delegation_unseen)
-        # it may also have been asked for the delegation
-        asked = [(a, r) for _, a, _, r in servers.asked]
-        self.assertEqual(1, asked.count(('10.8.0.2', 'SOA')))
+        resolve = {(NS3.to_text(), 'A'): ['10.8.0.4']}
+        target = 'octodns_dnssec_verify.observe.MAX_NAMESERVERS'
+        for limit, unseen, left in (
+            (4, ['nsc.tests.'], []),
+            (3, ['nsc.tests.'], [NS3]),
+            (2, ['nsc.tests.'], [NS3]),
+            (1, ['nsb.tests.', 'nsc.tests.'], []),
+        ):
+            with patch(target, limit):
+                seen, asked = self.shared(
+                    self.THREE, replies=replies, resolve=resolve
+                )
+            self.assert_unseen(unseen, seen)
+            self.assertEqual(left, list(seen.nameserver_errors))
+            self.assertEqual(
+                limit, len({a for a, name, r in asked if r == 'SOA'})
+            )
+            for name, error in seen.nameserver_errors.items():
+                self.assertIn(f'more than {limit} nameservers', error)
 
     def test_no_route(self):
-        # only what says that there's no way to the address counts
+        # only what says that there's no route to the address counts
         for error, expected in (
-            (OSError(101, 'Network is unreachable'), True),
-            (OSError(99, 'Cannot assign requested address'), True),
-            (OSError(113, 'No route to host'), True),
-            (OSError(111, 'Connection refused'), False),
+            *(
+                (OSError(number, 'nope'), True)
+                for number in (
+                    errno.EADDRNOTAVAIL,
+                    errno.EAFNOSUPPORT,
+                    errno.EHOSTUNREACH,
+                    errno.ENETDOWN,
+                    errno.ENETUNREACH,
+                )
+            ),
+            *(
+                (OSError(number, 'nope'), False)
+                for number in (
+                    errno.EACCES,
+                    errno.ECONNREFUSED,
+                    errno.ETIMEDOUT,
+                )
+            ),
             (OSError('nope'), False),
             (dns.exception.Timeout(), False),
         ):

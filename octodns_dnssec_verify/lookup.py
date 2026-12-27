@@ -46,6 +46,7 @@ __all__ = (
     'Delegation',
     'NotDelegatedError',
     'find_delegation',
+    'glue_addresses',
     'nameserver_addresses',
 )
 
@@ -70,8 +71,16 @@ class NotDelegatedError(DsLookupError):
 class Delegation(
     namedtuple(
         'Delegation',
-        ('parent', 'nameservers', 'glue', 'shared', 'parent_nameservers'),
-        defaults=((),),
+        (
+            'parent',
+            'nameservers',
+            'glue',
+            'shared',
+            'parent_nameservers',
+            'parent_delegated',
+            'answered_by',
+        ),
+        defaults=((), False, None),
     )
 ):
     '''
@@ -82,14 +91,23 @@ class Delegation(
     - **nameservers**: The names of the nameservers it delegates to, a sorted
       list of :class:`dns.name.Name`.
     - **glue**: The addresses of the nameservers the referral had usable glue
-      for, a dict of :class:`dns.name.Name` to a list of str.
+      for, a dict of :class:`dns.name.Name` to a list of str. When it's
+      **shared** those of the parent's nameservers, from the referral to the
+      parent.
     - **shared**: True when the parent's servers serve the zone as well and
       answered from its apex, so that the parent's side of the delegation
       can't be seen on its own.
     - **parent_nameservers**: When it's **shared**, the names of the parent's
-      nameservers as far as they're known, a sorted list of
-      :class:`dns.name.Name`. Any of them that doesn't serve the zone has the
-      parent's side. Empty otherwise.
+      nameservers that were come across, a sorted list of
+      :class:`dns.name.Name`. Any of them that doesn't serve the zone may have
+      another delegation for it. The parent's own NS records may have more.
+      Empty otherwise.
+    - **parent_delegated**: Whether those include all that the parent itself is
+      delegated to, going by the referral from one server for the zone above
+      it. False when it isn't **shared**.
+    - **answered_by**: When it's **shared**, the address of the server that
+      answered. It may not be one of the parent's nameservers, but one for a
+      zone further up that also serves this one.
     '''
 
     __slots__ = ()
@@ -145,9 +163,9 @@ class _DelegationLookup(_IterativeLookup):
         :param name: The zone's name, not the root's.
         :type name: dns.name.Name
         :param start: Where to start instead of the root servers, a zone above
-                      ``name``, its servers' addresses and their names.
-        :type start: tuple(dns.name.Name, list[str], list[dns.name.Name]) or
-                     None
+                      ``name``, its servers' addresses and what it's delegated
+                      to if known, see :func:`_root_delegation`.
+        :type start: tuple(dns.name.Name, list[str], tuple or None) or None
 
         :return: The delegation.
         :rtype: Delegation
@@ -161,9 +179,11 @@ class _DelegationLookup(_IterativeLookup):
                 dns.name.root,
                 [server[1] for server in ROOT_SERVERS]
                 + [server[2] for server in ROOT_SERVERS],
-                [dns.name.from_text(server[0]) for server in ROOT_SERVERS],
+                _root_delegation(),
             )
-        zone, servers, zone_ns_names = start
+        # what the closest zone is delegated to, None when that wasn't seen
+        zone, servers, delegated = start
+        zone_ns_names = []
         servers = iter(servers)
         referrals = 0
         for n in range(len(zone) + 1, len(name)):
@@ -177,42 +197,37 @@ class _DelegationLookup(_IterativeLookup):
                 referrals += 1
                 # core private: _addresses
                 servers = self._addresses(ns_names, zone, response, 0)
+                delegated = ns_names, glue_addresses(response, ns_names, zone)
                 zone = ancestor
-                zone_ns_names = ns_names
             elif rrset := _answer(response, ancestor, dns.rdatatype.NS):
                 # The server that answered serves it too. The others may not,
                 # so they aren't asked about names in it, this one is asked
                 # again when it doesn't answer.
                 servers = iter([next(servers)] * 2)
                 zone = ancestor
+                delegated = None
                 zone_ns_names = [rdata.target for rdata in rrset]
             # Otherwise it isn't a zone. That goes for NXDOMAIN too, without
             # concluding that there's nothing below it: some servers wrongly
             # answer that for a name that only has names below it. When
             # there really is nothing the answer for name says so as well.
-        _, response, ns_names = self._ask(name, zone, servers)
+        servers, response, ns_names = self._ask(name, zone, servers)
         if ns_names is not None:
-            glue = {}
-            for rrset in response.additional:
-                if (
-                    rrset.rdtype in (dns.rdatatype.A, dns.rdatatype.AAAA)
-                    and rrset.name in ns_names
-                    and rrset.name.is_subdomain(zone)
-                ):
-                    glue.setdefault(rrset.name, []).extend(
-                        rdata.address for rdata in rrset
-                    )
+            glue = glue_addresses(response, ns_names, zone)
             return Delegation(zone, ns_names, glue, False)
         rrset = _answer(response, name, dns.rdatatype.NS)
         if rrset:
             # the parent's servers serve the zone too and answered from its
             # apex
+            ns_names, glue = delegated or (zone_ns_names, {})
             return Delegation(
                 zone,
                 sorted(rdata.target for rdata in rrset),
-                {},
+                glue,
                 True,
-                sorted(zone_ns_names),
+                sorted(ns_names),
+                delegated is not None,
+                next(servers),
             )
         # with an alias NXDOMAIN is about its target, the name itself exists,
         # see RFC 2308 section 2.1
@@ -303,6 +318,42 @@ def _answer(response, name, rdtype):
     return response.get_rrset(response.answer, name, dns.rdataclass.IN, rdtype)
 
 
+def glue_addresses(response, ns_names, bailiwick):
+    '''
+    The addresses that a response has next to the names of nameservers.
+
+    :param response: The response, e.g. a referral.
+    :type response: dns.message.Message
+    :param ns_names: The nameservers' names.
+    :type ns_names: collection of dns.name.Name
+    :param bailiwick: The zone whose servers it's from, only names in it count.
+    :type bailiwick: dns.name.Name
+
+    :rtype: dict[dns.name.Name, list[str]]
+    '''
+    ret = {}
+    for rrset in response.additional:
+        if (
+            rrset.rdtype in (dns.rdatatype.A, dns.rdatatype.AAAA)
+            and rrset.name in ns_names
+            and rrset.name.is_subdomain(bailiwick)
+        ):
+            ret.setdefault(rrset.name, []).extend(
+                rdata.address for rdata in rrset
+            )
+    return ret
+
+
+def _root_delegation():
+    # the names of the root's nameservers and a dict of their addresses, like
+    # what a referral has for other zones
+    glue = {
+        dns.name.from_text(name): list(addresses)
+        for name, *addresses in ROOT_SERVERS
+    }
+    return list(glue), glue
+
+
 def _check_method(method):
     if method not in METHODS:
         raise ValueError(f'Unknown lookup method: {method}')
@@ -381,6 +432,24 @@ def _resolver_parent_servers(name):
     return parent, addresses, [rdata.target for rdata in answer]
 
 
+def _resolver_delegation(zone):
+    # what a zone is delegated to, the way that _root_delegation has it, None
+    # when that can't be seen
+    if zone == dns.name.root:
+        return _root_delegation()
+    try:
+        parent, addresses, _ = _resolver_parent_servers(zone)
+        delegation = _DelegationLookup(zone.to_text()).delegation(
+            zone, start=(parent, addresses, None)
+        )
+    except dns.exception.DNSException as e:
+        log.info('lookup: couldn\'t find the delegation of %s: %s', zone, e)
+        return None
+    if delegation.shared:
+        return None
+    return delegation.nameservers, delegation.glue
+
+
 def find_delegation(zone_name, method='resolver'):
     '''
     Find a zone's delegation by asking its parent's authoritative servers
@@ -419,7 +488,21 @@ def find_delegation(zone_name, method='resolver'):
         raise dns.exception.DNSException(
             'the root zone has no parent, so it has no delegation'
         )
-    start = _resolver_parent_servers(name) if method == 'resolver' else None
-    return _DelegationLookup(idna_decode(zone_name)).delegation(
-        name, start=start
+    lookup = _DelegationLookup(idna_decode(zone_name))
+    if method == 'authoritative':
+        return lookup.delegation(name)
+    parent, addresses, ns_names = _resolver_parent_servers(name)
+    delegation = lookup.delegation(name, start=(parent, addresses, None))
+    if not delegation.shared or delegation.parent != parent:
+        return delegation
+    # the resolver has the parent's own NS records, the ones that it's
+    # delegated to may be others
+    delegated = _resolver_delegation(parent)
+    if delegated is None:
+        return delegation._replace(parent_nameservers=sorted(ns_names))
+    names, glue = delegated
+    return delegation._replace(
+        glue=glue,
+        parent_nameservers=sorted({*ns_names, *names}),
+        parent_delegated=True,
     )

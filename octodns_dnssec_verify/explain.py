@@ -14,6 +14,7 @@ from .checks import (
     NOT_ON_ALL,
     ONLY_AT_PARENT,
     ONLY_IN_ZONE,
+    SHARED_UNSEEN,
     WORKS_ON_SOME,
     DsDetail,
     KeyDetail,
@@ -95,6 +96,8 @@ class FirstDsText:
     records: tuple[str, ...]
     #: What's in the way, a line each.
     details: tuple[str, ...]
+    #: What to know about it that isn't in the way, a line each.
+    notes: tuple[str, ...]
     #: The terms in the text, see :func:`glossary`.
     terms: tuple[str, ...]
 
@@ -185,7 +188,7 @@ class _Writer:
     def __init__(self, observation):
         self._terms = {}
         by_family = _grouped((_family(s), s) for s in observation.servers)
-        #: The ones that this host has no way to any of the nameservers'
+        #: The ones that this host has no route to any of the nameservers'
         #: addresses in.
         self.unreachable = [
             family
@@ -394,6 +397,13 @@ def _details(writer, finding, facts):
                 texts.DELEGATION_ERROR,
                 error=_error(str(observation.delegation_error)),
             )
+    if finding.code == SHARED_UNSEEN:
+        delegation = observation.delegation
+        if not delegation.parent_delegated:
+            yield writer.write(texts.PARENT_DELEGATION)
+        address = delegation.answered_by
+        if address and address not in {s.address for s in observation.servers}:
+            yield writer.write(texts.ANSWERED_BY, address=_untrusted(address))
     # each check's details are all of one kind
     kind = type(finding.details[0]) if finding.details else None
     if kind is DsDetail:
@@ -452,13 +462,18 @@ def _verdict(verdict, facts):
         reasons = reasons[1:]
     else:
         summary = _lookup(texts.VERDICTS, (verdict.status, None))
+    values = {'family': facts.observation.unreachable_family}
+    if verdict.closest is not None:
+        rdata = verdict.closest.rdata
+        values['closest_tag'] = rdata.key_tag
+        values['closest_algorithm'] = _number(rdata.algorithm, texts.ALGORITHMS)
     return VerdictText(
         status=verdict.status,
         reasons=verdict.reasons,
         title=_lookup(texts.STATUSES, verdict.status),
         summary=writer.write(summary),
         details=tuple(
-            writer.write(_lookup(texts.VERDICT_REASONS, reason))
+            writer.write(_lookup(texts.VERDICT_REASONS, reason), **values)
             for reason in reasons
         ),
         terms=writer.terms,
@@ -519,6 +534,13 @@ def _first_ds(first_ds, facts):
             _untrusted(ds.rdata.to_text()) for ds in first_ds.candidates
         ),
         details=tuple(dict.fromkeys(_blockers(writer, blockers))),
+        notes=tuple(
+            writer.write(
+                _lookup(texts.VERDICT_REASONS, note),
+                family=facts.observation.unreachable_family,
+            )
+            for note in first_ds.notes
+        ),
         terms=writer.terms,
     )
 

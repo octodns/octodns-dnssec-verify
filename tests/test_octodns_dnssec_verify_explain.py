@@ -117,6 +117,7 @@ def lines(explanation):
         ret += [f'  {first.summary}', f'  {first.meaning}']
         ret += [f'  * {record}' for record in first.records]
         ret += [f'  - {line}' for line in first.details]
+        ret += [f'  ({line})' for line in first.notes]
     ret.append('')
     ret += [f'{term.title}: {term.text}' for term in glossary(*parts)]
     return ret
@@ -177,6 +178,33 @@ class TestGolden(TestCase):
                 failed(address='10.3.0.3', error='no answer, timed out'),
                 parent_ds=(),
                 candidates=(KSK_DS, KSK_SHA1),
+            ),
+        )
+
+    def test_pending_go_no_ipv6(self):
+        self.assert_golden(
+            'pending-go-no-ipv6',
+            look_up(
+                ns1(),
+                ns2(),
+                no_route(NS1, '2001:db8::1'),
+                no_route(NS2, '2001:db8::2'),
+                parent_ds=(),
+                candidates=(KSK_DS,),
+            ),
+        )
+
+    def test_unverified_shared(self):
+        delegation = Delegation(
+            PARENT, [NS1, NS2], {}, True, [NS1, NS3], False, ADDR1
+        )
+        self.assert_golden(
+            'unverified-shared',
+            look_up(
+                ns1(),
+                ns2(),
+                delegation=delegation,
+                parent_errors={NS3: 'it doesn\'t serve the zone'},
             ),
         )
 
@@ -359,7 +387,6 @@ class TestVocabulary(TestCase):
         reasons = {
             verdict.UNVERIFIED: constants(verdict, '_unknown_reasons')
             | coverage
-            | {validate.FORBIDDEN_ALGORITHM}
             | constants(validate, '_server_chain')
             & {
                 validate.CHECK_LIMIT,
@@ -417,7 +444,7 @@ class TestVocabulary(TestCase):
             validate.VALID,
         }
         # what's wrong with a candidate itself
-        found.add(validate.UNKNOWN_DIGEST_TYPE)
+        found |= {validate.UNKNOWN_DIGEST_TYPE, *verdict._UNUSABLE_ALGORITHMS}
         self.assertEqual(found, set(texts.BLOCKERS))
 
     def test_all_constants(self):
@@ -710,18 +737,33 @@ class TestExplain(TestCase):
         v6 = [no_route(NS1, '2001:db8::1'), no_route(NS2, '2001:db8::2')]
         line = (
             'None of the nameservers\' {} addresses can be reached from this '
-            'computer. It likely has no {} connection.'
+            'computer. It may have no {} connection.'
         )
         found = look_up(ns1(), ns2(), *v6, parent_ds=(), candidates=(KSK_DS,))
         self.assertEqual(
             (line.format('IPv6', 'IPv6'),),
             finding(found, 'nameservers-answer').details,
         )
-        # that's the only time, they aren't in the way
-        self.assertEqual(
-            1, '\n'.join(lines(explain(found))).count('IPv6 addresses')
-        )
+        # they aren't in the way, that they weren't checked is told next to
+        # the zone's status and the DS record
         self.assertTrue(found.first_ds.go)
+        left_out = (
+            'The nameservers\' IPv6 addresses weren\'t checked, because this '
+            'computer can\'t reach them.',
+        )
+        explained = explain(found)
+        self.assertEqual(left_out, explained.verdict.details)
+        self.assertEqual(left_out, explained.first_ds.notes)
+        self.assertEqual((), explained.first_ds.details)
+        secure = explain(look_up(ns1(), ns2(), *v6)).verdict
+        self.assertEqual(left_out, secure.details)
+        self.assertIn('accept it', secure.summary)
+        self.assertEqual(
+            (),
+            explain(
+                look_up(ns1(), ns2(), parent_ds=(), candidates=(KSK_DS,))
+            ).first_ds.notes,
+        )
         # one of them has no other address, that's still said once
         found = look_up(ns1(), *v6, parent_ds=(), candidates=(KSK_DS,))
         first = explain(found).first_ds
@@ -843,7 +885,9 @@ class TestExplain(TestCase):
         self.assertEqual(1, len(found.details))
 
     def test_shared_delegation(self):
-        delegation = Delegation(PARENT, [NS1], {}, True, [NS1, NS3])
+        delegation = Delegation(
+            PARENT, [NS1], {}, True, [NS1, NS3], True, ADDR1
+        )
         found = finding(look_up(ns1(), delegation=delegation), 'delegation')
         self.assertIn('no separate delegation', found.summary)
         self.assertEqual((), found.details)
@@ -856,10 +900,55 @@ class TestExplain(TestCase):
         self.assertEqual(
             (
                 'Nameserver ns3.signed.tests. of the parent zone isn\'t known '
-                'to serve the zone (no\\010way).',
+                'to serve the zone at every address, or to list the same '
+                'nameservers for the parent zone (no\\010way).',
             ),
             found.details,
         )
+        # it's not about one of them
+        for other, expected in (
+            ({'parent_delegated': False}, 'may have more nameservers'),
+            ({'answered_by': ADDR2}, f'came from a server at {ADDR2}'),
+        ):
+            found = finding(
+                look_up(ns1(), delegation=delegation._replace(**other)),
+                'delegation',
+            )
+            (line,) = found.details
+            self.assertIn(expected, line)
+
+    def test_closest(self):
+        # what's in the way is told of one DS record, others may have more
+        k1, k2, z = make_key(), make_key(), make_key(flags=256)
+        z8 = make_key(8, flags=256)
+        second = {'name': NS2, 'address': ADDR2}
+        keys = (k1, k2, z, z8)
+        for servers, expected in (
+            (
+                (
+                    signed_server(keys, (k1,), (z,)),
+                    signed_server(keys, (k2,), (z,), **second),
+                ),
+                'still needs that key to sign the zone\'s DNSKEY records',
+            ),
+            (
+                (
+                    signed_server(keys, (k1,), (z8,)),
+                    signed_server(keys, (k1,), (z8,), **second),
+                ),
+                'to be signed with algorithm 13 (ECDSA P-256) on every',
+            ),
+        ):
+            found = look_up(*servers, parent_ds=())
+            tag = found.verdict.closest.rdata.key_tag
+            (line,) = explain(found).verdict.details
+            self.assertTrue(
+                line.startswith(
+                    f'The closest DS record, for the key with key tag {tag}, '
+                ),
+                line,
+            )
+            self.assertIn(expected, line)
 
     def test_keys_not_shared(self):
         ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)

@@ -2,6 +2,7 @@
 #
 #
 
+from collections import Counter
 from dataclasses import FrozenInstanceError, replace
 from importlib.util import find_spec
 from itertools import combinations_with_replacement, product
@@ -52,7 +53,12 @@ from oracle import SECURE as ORACLE_SECURE
 from oracle import look
 
 from octodns_dnssec_verify import verdict as verdict_module
-from octodns_dnssec_verify.checks import LEFTOVER, PROBLEM, SHA1_DIGEST
+from octodns_dnssec_verify.checks import (
+    FAMILY_UNREACHABLE,
+    LEFTOVER,
+    PROBLEM,
+    SHA1_DIGEST,
+)
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
 from octodns_dnssec_verify.observe import (
     LAME,
@@ -79,6 +85,8 @@ from octodns_dnssec_verify.validate import (
     UNSIGNED,
     UNSUPPORTED_ALGORITHM,
     VALIDATES,
+    ServerFacts,
+    ZoneFacts,
     soa_signatures,
 )
 from octodns_dnssec_verify.verdict import (
@@ -189,25 +197,16 @@ class TestVerdict(TestCase):
         self.assert_verdict(SECURE, (), {'chain'}, found)
 
     def test_secure_with_reasons(self):
-        # validators don't support that algorithm, so it's still secure
+        # validators don't use those algorithms, so it's still secure
         checks = {'chain', 'parent-ds-keys', 'parent-ds-digest'}
-        found = look_up(parent_ds=(KSK_DS, ds_for(ZONE, DSA)))
-        self.assert_verdict(SECURE, (UNUSABLE_DS,), checks, found)
-
-    def test_forbidden_algorithm(self):
-        # there are validators that use that one
-        checks = {'chain', 'parent-ds-keys', 'parent-ds-digest'}
-        found = look_up(parent_ds=(KSK_DS, SHA1_ALGORITHM_DS))
-        self.assert_verdict(UNVERIFIED, (FORBIDDEN_ALGORITHM,), checks, found)
-        found = look_up(
-            server(), failed(), parent_ds=(KSK_DS, SHA1_ALGORITHM_DS)
-        )
-        self.assert_verdict(
-            UNVERIFIED,
-            (INCOMPLETE, FORBIDDEN_ALGORITHM),
-            {*checks, 'nameservers-answer'},
-            found,
-        )
+        for ds in (SHA1_ALGORITHM_DS, ds_for(ZONE, DSA)):
+            found = look_up(parent_ds=(KSK_DS, ds))
+            self.assert_verdict(SECURE, (UNUSABLE_DS,), checks, found)
+            # that doesn't matter next to something that isn't known
+            found = look_up(server(), failed(), parent_ds=(KSK_DS, ds))
+            self.assert_verdict(
+                UNVERIFIED, (INCOMPLETE,), {'nameservers-answer'}, found
+            )
 
     def test_strongest_fails(self):
         # there are validators that only use that one
@@ -275,6 +274,40 @@ class TestVerdict(TestCase):
                 (UNVERIFIED if reasons else SECURE, reasons),
                 (found.verdict.status, found.verdict.reasons),
             )
+
+    def test_three_key_sets(self):
+        # only the first server's SOA record with the keys of the last one
+        # isn't fine
+        ksk, z1, z2, z3 = make_key(), *(make_key(flags=256) for _ in range(3))
+        servers = [
+            signed_server((ksk, *keys), (ksk,), (signer,), name=name)
+            for name, keys, signer in (
+                (NS1, (z1,), z1),
+                (NS2, (z1, z2), ksk),
+                (NS3, (z3,), ksk),
+            )
+        ]
+        ds = ds_for(ZONE, ksk)
+        found = look_up(*servers, parent_ds=(ds,))
+        self.assert_verdict(
+            UNVERIFIED, (KEYS_NOT_SHARED,), {'dnskey-consistent'}, found
+        )
+        found = look_up(*servers, parent_ds=(), candidates=(ds,))
+        self.assertEqual(
+            (PENDING, (KEYS_NOT_SHARED,)),
+            (found.verdict.status, found.verdict.reasons),
+        )
+        self.assertEqual(
+            [(KEYS_NOT_SHARED, NS1, NS3)],
+            [
+                (
+                    b.reason,
+                    b.server.observation.name,
+                    b.keys_from.observation.name,
+                )
+                for b in found.first_ds.blockers
+            ],
+        )
 
     def cached_limit(self):
         # the first server's SOA record has one signature by the key that it
@@ -361,7 +394,11 @@ class TestVerdict(TestCase):
             PENDING, (SHARED_DELEGATION,), {'parent-ds', 'delegation'}, found
         )
         # all of the parent's servers serve the zone too
-        covered = {'delegation': Delegation(PARENT, [NS1], {}, True, [NS1])}
+        covered = {
+            'delegation': Delegation(
+                PARENT, [NS1], {}, True, [NS1], True, server().address
+            )
+        }
         found = look_up(server(), **covered)
         self.assert_verdict(SECURE, (), {'chain'}, found)
         found = look_up(server(), parent_ds=(), candidates=(KSK_DS,), **covered)
@@ -378,16 +415,53 @@ class TestVerdict(TestCase):
         first = failed(name=NS1, address='fd00::1', **away)
         second = failed(address='fd00::2', **away)
         found = look_up(server(), ns2(), first, second)
-        self.assert_verdict(SECURE, (), {'chain'}, found)
+        self.assert_verdict(
+            SECURE,
+            (FAMILY_UNREACHABLE,),
+            {'chain', 'nameservers-answer'},
+            found,
+        )
+        # next to anything else
+        found = look_up(
+            server(),
+            ns2(),
+            first,
+            second,
+            parent_ds=(KSK_DS, SHA1_ALGORITHM_DS),
+        )
+        self.assertEqual(
+            (SECURE, (UNUSABLE_DS, FAMILY_UNREACHABLE)),
+            (found.verdict.status, found.verdict.reasons),
+        )
+        third = failed(name=NS3, address='10.3.0.9')
+        found = look_up(server(), ns2(), first, second, third)
+        self.assertEqual(
+            (UNVERIFIED, (INCOMPLETE, FAMILY_UNREACHABLE)),
+            (found.verdict.status, found.verdict.reasons),
+        )
         found = look_up(
             server(), ns2(), first, second, parent_ds=(), candidates=(KSK_DS,)
         )
-        self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+        self.assert_verdict(
+            PENDING,
+            (FAMILY_UNREACHABLE,),
+            {'parent-ds', 'nameservers-answer'},
+            found,
+        )
+        self.assertIsNone(found.verdict.closest)
+        # it's only told next to it
         self.assertTrue(found.first_ds.go)
+        self.assertEqual((FAMILY_UNREACHABLE,), found.first_ds.notes)
+        self.assertEqual(
+            (), look_up(parent_ds=(), candidates=(KSK_DS,)).first_ds.notes
+        )
         # a nameserver without another address
         found = look_up(server(), first, second)
         self.assert_verdict(
-            UNVERIFIED, (INCOMPLETE,), {'nameservers-answer'}, found
+            UNVERIFIED,
+            (INCOMPLETE, FAMILY_UNREACHABLE),
+            {'nameservers-answer'},
+            found,
         )
         found = look_up(
             server(), first, second, parent_ds=(), candidates=(KSK_DS,)
@@ -601,6 +675,33 @@ class TestVerdict(TestCase):
             {'parent-ds', 'dnskey-consistent', 'dnskey-signature'},
             found,
         )
+        # the one that does has another algorithm than the SOA records, whose
+        # algorithm has another one on each
+        key13, *own = make_key(), make_key(8), make_key(8)
+        for shared in (False, True):
+            found = look_up(
+                *(
+                    signed_server(
+                        (key13, *own) if shared else (key13, key8),
+                        (key13, key8),
+                        (key8,),
+                        name=name,
+                    )
+                    for name, key8 in zip((NS1, NS2), own)
+                ),
+                parent_ds=(),
+            )
+            for key in (key13, *own):
+                first = verdict_module.first_ds(
+                    found.facts, (ds_for(ZONE, key),)
+                )
+                self.assertFalse(first.go)
+            self.assertEqual(PENDING, found.verdict.status)
+            self.assertTrue(
+                {ALGORITHM_NOT_SIGNED, NO_MATCHING_KEY}
+                & {*found.verdict.reasons},
+                found.verdict.reasons,
+            )
         # there's a key and an algorithm, but not for long, and there's
         # another algorithm that isn't expiring
         both = signed_server(keys, (k13,), (z13, z8))
@@ -697,9 +798,127 @@ class TestVerdict(TestCase):
                     (shared, z, *own), (shared, *own), (z,), name=name
                 )
             )
-        with patch('octodns_dnssec_verify.verdict.MAX_KEYS', 1):
-            found = look_up(*servers, parent_ds=())
+        found = look_up(*servers, parent_ds=())
         self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+        self.assertIsNone(found.verdict.closest)
+
+    def test_pending_work(self):
+        # Many servers that have nothing in common, which is the most work
+        # there can be: each key that signs is for one candidate
+        count = 32
+        keys = 8
+        servers = []
+        for i in range(count):
+            zsk = make_key(flags=256)
+            ksks = [make_key() for _ in range(keys)]
+            servers.append(
+                signed_server((*ksks, zsk), ksks, (zsk,), address=f'10.4.0.{i}')
+            )
+        # and as many addresses that this host has no route to
+        aside = [
+            failed(
+                UNREACHABLE,
+                name=server_.name,
+                address=f'fd00::{i:x}',
+                no_route=True,
+            )
+            for i, server_ in enumerate(servers)
+        ]
+        calls = Counter()
+        set_aside = ZoneFacts.set_aside.fget
+
+        def counted_aside(facts):
+            calls['set_aside'] += 1
+            return set_aside(facts)
+
+        def counted(name):
+            real = getattr(verdict_module, name)
+
+            def call(*args):
+                calls[name] += 1
+                return real(*args)
+
+            return patch.object(verdict_module, name, call)
+
+        with (
+            counted('soa_signatures'),
+            counted('signed_by'),
+            counted('_with_keys_of_others'),
+            counted('_keys_blockers'),
+            # comparing them compares all that they have
+            patch.object(ServerFacts, '__eq__', side_effect=AssertionError),
+            patch.object(ZoneFacts, 'set_aside', property(counted_aside)),
+        ):
+            found = look_up(*servers, *aside, parent_ds=())
+        self.assertEqual(PENDING, found.verdict.status)
+        self.assertIn(KEYS_NOT_SHARED, found.verdict.reasons)
+        self.assertEqual(1, calls['_with_keys_of_others'])
+        # once for the algorithm that they all have
+        self.assertEqual(1, calls['_keys_blockers'])
+        pairs = count * (count - 1)
+        self.assertEqual(pairs, calls['soa_signatures'])
+        # a few for each pair, and for each candidate and server
+        candidates = count * keys
+        self.assertLess(calls['signed_by'], 4 * pairs + 4 * candidates * count)
+        # not for each server
+        self.assertLess(calls['set_aside'], 3 * candidates)
+
+    def test_pending_closest(self):
+        # Many keys sign the DNSKEY records of two servers, none of both, and
+        # one those of the third. Only that one has the algorithm of the
+        # signatures over the SOA records, so there's less in its way.
+        by_a, by_b = ([make_key() for _ in range(8)] for _ in range(2))
+        k15, z15 = make_key(15), make_key(15, flags=256)
+        keys = (*by_a, *by_b, k15, z15)
+        servers = [
+            signed_server(keys, signers, (z15,), name=name)
+            for name, signers in ((NS1, by_a), (NS2, by_b), (NS3, (k15,)))
+        ]
+        ds = ds_for(ZONE, k15)
+        found = look_up(*servers, parent_ds=(), candidates=(ds,))
+        self.assert_verdict(
+            PENDING,
+            (NO_MATCHING_KEY,),
+            {'parent-ds', 'dnskey-consistent', 'dnskey-signature'},
+            found,
+        )
+        self.assertEqual(ds, found.verdict.closest.rdata.to_text())
+        self.assertEqual(
+            [DNSKEY_SIGNATURE] * 2, [b.reason for b in found.first_ds.blockers]
+        )
+
+        # it's not the same for others, here one signs the DNSKEY records of
+        # both and not the SOA records
+        k13, k8 = make_key(), make_key(8)
+        found = look_up(
+            signed_server((k13, k8), (k13, k8), (k8,)),
+            signed_server((k13, k8), (k13,), (k8,), name=NS2),
+            parent_ds=(),
+        )
+        self.assertEqual((NO_MATCHING_KEY,), found.verdict.reasons)
+        self.assertEqual(
+            ds_for(ZONE, k8), found.verdict.closest.rdata.to_text()
+        )
+        # that some server's aren't signed is something else than that it's by
+        # another key
+        old = DNSKEY_RRSIG_KSK.replace('0131', '0201')
+        found = look_up(server(), ns2(dnskey_rrsigs=(old,)), parent_ds=())
+        self.assertIsNotNone(found.verdict.closest)
+        self.assertEqual(
+            {'dnskey-signature', 'signature-validity'}, {*found.verdict.reasons}
+        )
+        # without any that signs them there's none
+        found = look_up(
+            server(
+                dnskeys=(KSK_TEXT,),
+                dnskey_rrsigs=(SOA_RRSIG_ZSK.replace("SOA", "DNSKEY"),),
+            ),
+            parent_ds=(),
+        )
+        self.assertEqual(PENDING, found.verdict.status)
+        self.assertTrue(found.verdict.reasons)
+        self.assertIsNone(found.verdict.closest)
+        self.assertIsNone(look_up().verdict.closest)
 
     def test_identifiers(self):
         # there's no text for users, every status and reason is an identifier
@@ -1169,17 +1388,21 @@ class TestAgainstOracle(TestCase):
     def cases(self, servers):
         '''
         The names of two servers, whether signatures by b can be checked here,
-        whether there's a nameserver without known addresses, and whether
-        there's one that only the parent has, which wasn't seen.
+        and what else there is, if anything:
+
+        - missing, a nameserver without known addresses
+        - unseen, one that only the parent has, which wasn't seen
+        - shared, the parent's servers are the same ones
+        - aside, IPv6 addresses that this host has no route to
         '''
         for names in combinations_with_replacement(servers, 2):
-            yield names, True, False, False
+            yield names, True, None
             if {'ab-by-b', 'ab'} & {*names}:
-                yield names, False, False, False
+                yield names, False, None
             if len({*names}) == 1:
                 # whatever else there is, one is enough
-                yield names, True, True, False
-                yield names, True, False, True
+                for more in ('missing', 'unseen', 'shared', 'aside'):
+                    yield names, True, more
 
     def test_grid(self):
         cache = {}
@@ -1224,13 +1447,17 @@ class TestAgainstOracle(TestCase):
                 result for s in servers for result in sees(s, parent_ds)
             } == {ORACLE_SECURE}
 
-        def all_secure(servers, parent_ds):
-            # with the keys of any of them as well
-            return each_secure(servers, parent_ds) and {
-                result
-                for s, keys_from in product(servers, repeat=2)
-                for result in sees(s, parent_ds, keys_from)
-            } == {ORACLE_SECURE}
+        def all_secure(servers, parent_ds, policies=POLICIES):
+            # with their own keys and with those of any of them
+            return bool(servers) and all(
+                result == ORACLE_SECURE
+                for keys_from in (None, *servers)
+                for s in servers
+                for policy, result in zip(
+                    POLICIES, sees(s, parent_ds, keys_from)
+                )
+                if policy in policies
+            )
 
         servers = self.servers()
         ds_sets = self.ds_sets()
@@ -1254,28 +1481,42 @@ class TestAgainstOracle(TestCase):
                 'by-one',
                 KEYS_NOT_SHARED,
                 SHARED_DELEGATION,
+                FAMILY_UNREACHABLE,
             ),
             0,
         )
-        for (names, can_check_b, missing, shared), parent_ds in product(
+        for (names, can_check_b, more), parent_ds in product(
             self.cases(servers), ((), *ds_sets)
         ):
             observed, real = zip(*(servers[name] for name in names))
             real = [server_ for found_ in real for server_ in found_]
             answered = [s for s in observed if s.soa is not None]
             kwargs = {}
-            if missing:
+            if more == 'missing':
                 kwargs['nameserver_errors'] = {NS3: 'it has no addresses'}
                 real.append(servers['5'][0])
-            if shared:
+            elif more == 'unseen':
                 kwargs['delegation'] = Delegation(PARENT, [NS1], {}, True)
                 real.append(servers['unsigned'][0])
+            elif more == 'shared':
+                kwargs['delegation'] = Delegation(
+                    PARENT, [NS1], {}, True, [NS1], True, observed[0].address
+                )
+            elif more == 'aside':
+                # that verdict doesn't cover it
+                observed += (
+                    failed(
+                        UNREACHABLE,
+                        name=observed[0].name,
+                        address='fd00::1',
+                        no_route=True,
+                    ),
+                )
             # nothing keeps this from being told exactly
             exact = (
                 can_check_b
-                and not missing
-                and not shared
-                and all(s.ns is not None for s in observed)
+                and more in (None, 'shared', 'aside')
+                and all(s.ns is not None for s in observed[:2])
                 and not {'many', 'many-by-z2'} & {*names}
             )
             with patch('dns.dnssec.validate_rrsig', validate(can_check_b)):
@@ -1289,12 +1530,21 @@ class TestAgainstOracle(TestCase):
                     ]
                 )
                 verdict = found.verdict
-                goes = verdict.status == PENDING and any(
-                    verdict_module.first_ds(found.facts, (ds,)).go
+                firsts = [
+                    verdict_module.first_ds(found.facts, (ds,))
                     for ds in own_ds
-                )
-            case = names, can_check_b, missing, shared, parent_ds
+                    if verdict.status == PENDING
+                ]
+                goes = any(first.go for first in firsts)
+            case = names, can_check_b, more, parent_ds
             counts[verdict.status] += 1
+            # some addresses were left out, that's never any different otherwise
+            told = {*verdict.reasons} - {FAMILY_UNREACHABLE}
+            if FAMILY_UNREACHABLE in verdict.reasons:
+                self.assertEqual('aside', more, case)
+                counts[FAMILY_UNREACHABLE] += 1
+            elif more == 'aside' and verdict.status == SECURE:
+                self.fail(case)
             for reason in {UNUSABLE_DS, KEYS_NOT_SHARED, SHARED_DELEGATION} & {
                 *verdict.reasons
             }:
@@ -1304,14 +1554,25 @@ class TestAgainstOracle(TestCase):
             # reasons
             secure = parent_ds and all_secure(real, parent_ds)
             if verdict.status == SECURE:
-                self.assertTrue(secure, case)
-                self.assertLessEqual({*verdict.reasons}, {UNUSABLE_DS}, case)
-            elif exact and secure and GOST_DS not in parent_ds:
-                self.assertEqual(
-                    (UNVERIFIED, (FORBIDDEN_ALGORITHM,)),
-                    (verdict.status, verdict.reasons),
-                    case,
-                )
+                self.assertLessEqual(told, {UNUSABLE_DS}, case)
+                if any(ds.split()[1] == '5' for ds in parent_ds):
+                    # those that accept RSASHA1 aren't covered when they pass
+                    # over the DS record that works for the other one's digest
+                    # type: they only use the strongest, or that's SHA-1
+                    self.assertEqual({UNUSABLE_DS}, told, case)
+                    sha1 = any(
+                        ds.split()[1:3] == ['13', '1'] for ds in parent_ds
+                    )
+                    policies = [
+                        (strongest, accepts_sha1)
+                        for strongest, accepts_sha1 in POLICIES
+                        if not accepts_sha1 or not (strongest or sha1)
+                    ]
+                    self.assertTrue(all_secure(real, parent_ds, policies), case)
+                else:
+                    self.assertTrue(secure, case)
+            elif secure and GOST_DS not in parent_ds:
+                self.assertFalse(exact, case)
 
             # what sets it apart when it's only with each other's keys that they
             # fail
@@ -1319,7 +1580,7 @@ class TestAgainstOracle(TestCase):
                 exact
                 and parent_ds
                 and GOST_DS not in parent_ds
-                and each_secure(observed, parent_ds)
+                and each_secure(observed[:2], parent_ds)
             ):
                 self.assertEqual(
                     not secure, KEYS_NOT_SHARED in verdict.reasons, case
@@ -1351,7 +1612,7 @@ class TestAgainstOracle(TestCase):
                     self.assertTrue(works, (case, candidates))
                     self.assertTrue(all_secure(real, candidates), case)
                     self.assertEqual(
-                        (PENDING, ()), (verdict.status, verdict.reasons), case
+                        (PENDING, set()), (verdict.status, told), case
                     )
                 elif exact and works and not {'soon', 'soon-by-z2'} & {*names}:
                     # the model's resolvers support every algorithm, for ones
@@ -1365,7 +1626,24 @@ class TestAgainstOracle(TestCase):
             # without anything in the way there's a DS record that can be
             # published, and the other way around
             if verdict.status == PENDING:
-                self.assertEqual(goes, not verdict.reasons, case)
+                self.assertEqual(goes, not told, case)
+                # they're about the one that the least is in the way of, among
+                # those for keys that sign something
+                if verdict.closest is not None:
+                    signs = {
+                        ds_for(ZONE, (None, key.rdata))
+                        for _, key in verdict_module._ds_keys(found.facts)
+                    }
+                    count = {
+                        ds: len(first.blockers)
+                        for ds, first in zip(own_ds, firsts)
+                        if ds in signs
+                    }
+                    self.assertEqual(
+                        min(count.values()),
+                        count[verdict.closest.rdata.to_text()],
+                        case,
+                    )
                 counts['by-one'] += goes
         # there's something of everything
         for what, count in counts.items():

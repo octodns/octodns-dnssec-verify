@@ -119,7 +119,6 @@ from .verdict import (
 #: The words that a term is shown with and which of the GLOSSARY it is.
 TERMS = {
     'algorithm': ('algorithm', 'algorithm'),
-    'algorithms': ('algorithms', 'algorithm'),
     'bogus': ('bogus', 'bogus'),
     'chain': ('chain of trust', 'chain'),
     'delegation': ('delegation', 'delegation'),
@@ -291,7 +290,7 @@ VERDICTS = {
     'from all of its nameservers.',
     (SECURE, UNUSABLE_DS): 'The zone is [[signed]], and [[validating]] accept '
     'it from all of its nameservers. The [[parent]] also has a [[ds]] that '
-    'none of them use.',
+    'up-to-date resolvers don\'t use.',
     (UNVERIFIED, INCOMPLETE): '[[validating]] accept the zone from every '
     'nameserver that answered, but not every nameserver could be checked.',
     (
@@ -302,10 +301,6 @@ VERDICTS = {
     (UNVERIFIED, KEYS_NOT_SHARED): '[[validating]] accept the zone from each '
     'nameserver on its own, but may reject it when they get answers from more '
     'than one of them.',
-    (UNVERIFIED, FORBIDDEN_ALGORITHM): 'Up-to-date [[validating]] accept the '
-    'zone, but the '
-    '[[parent]] also has a [[ds]] that only outdated ones use. Whether those '
-    'accept the zone isn\'t known.',
     (PENDING, None): 'The zone is [[signed]], but the [[parent]] has no '
     '[[ds]] for it, so resolvers don\'t check the [[signatures]].',
     (INSECURE, NO_DS): 'The zone isn\'t [[signed]], so resolvers accept its '
@@ -317,15 +312,23 @@ VERDICTS = {
 
 _SHARED = (
     'Some nameservers of the [[parent]] serve this zone too, and it isn\'t '
-    'known whether all of them do. The others may list different nameservers '
+    'known whether all of them do. Any others may list different nameservers '
     'for it, which weren\'t checked.'
+)
+_FAMILY_LEFT_OUT = (
+    'The nameservers\' {family} addresses weren\'t checked, because this '
+    'computer can\'t reach them.'
+)
+# there can be another one with more in its way otherwise
+_CLOSEST = (
+    'The closest [[ds]], for the key with [[tag]] {closest_tag}, still needs '
 )
 
 #: What a verdict's reason is about, for those that its text above doesn't have.
 VERDICT_REASONS = {
-    ALGORITHM_NOT_SIGNED: 'No single [[algorithm]] is known to sign both the '
-    'zone\'s [[dnskeys]] and its [[soa]] on every nameserver. Some resolvers '
-    'only support one of the [[algorithms]], so they need one that does.',
+    ALGORITHM_NOT_SIGNED: _CLOSEST + 'the zone\'s [[soa]] to be [[signed]] '
+    'with [[algorithm]] {closest_algorithm} on every nameserver, by a key '
+    'that all of them serve. Some resolvers only support that one.',
     CHECK_LIMIT: 'There are too many [[signatures]] to check them all.',
     DELEGATION_UNKNOWN: 'The zone\'s [[delegation]] couldn\'t be looked up.',
     DNSKEY_SIGNATURE: 'The zone\'s [[dnskeys]] aren\'t known to be '
@@ -334,15 +337,14 @@ VERDICT_REASONS = {
     'here.',
     DS_UNKNOWN: 'The zone\'s [[dss]] couldn\'t be looked up in the '
     '[[parent]].',
-    FORBIDDEN_ALGORITHM: 'The [[parent]] also has a [[ds]] that only outdated '
-    'resolvers use.',
+    FAMILY_UNREACHABLE: _FAMILY_LEFT_OUT,
     INCOMPLETE: 'Not every nameserver was fully checked at every address. '
     'What the others serve isn\'t known.',
     KEYS_NOT_SHARED: 'Not every nameserver serves the keys that the others '
     'sign with. Resolvers may keep the keys from one nameserver and use them '
     'for answers from another.',
-    NO_MATCHING_KEY: 'No single key is known to sign the zone\'s [[dnskeys]] '
-    'on every nameserver, so there may be no [[ds]] that works on all of them.',
+    NO_MATCHING_KEY: _CLOSEST + 'that key to sign the zone\'s [[dnskeys]] on '
+    'every nameserver.',
     NOT_ANSWERED: 'No nameserver answered enough to tell how the zone is set '
     'up.',
     SHARED_DELEGATION: _SHARED,
@@ -464,14 +466,14 @@ FINDINGS = {
         'zone to work, set its nameservers at your registrar.',
     ),
     ('delegation', SHARED): (
-        'All nameservers of the [[parent]] serve this zone too, so there\'s '
-        'no separate [[delegation]].',
+        'All nameservers of the [[parent]] that were found serve this zone '
+        'too, so no separate [[delegation]] was seen.',
         'They answer with the zone\'s own [[ns]] instead.',
     ),
     ('delegation', SHARED_UNSEEN): (
         'Some nameservers of the [[parent]] serve this zone too, so the '
         '[[delegation]] couldn\'t be seen.',
-        'Those answer with the zone\'s own [[ns]] instead. The others may list '
+        'Those answer with the zone\'s own [[ns]] instead. Any others may list '
         'different nameservers for the zone, which weren\'t checked.',
     ),
     ('nameservers-answer', ADDRESSES_UNCHECKED): (
@@ -695,13 +697,24 @@ NAME_DOESNT_EXIST = (
 #: When all of the nameservers' IPv4 or IPv6 addresses are.
 NO_ROUTE_TO_FAMILY = (
     'None of the nameservers\' {family} addresses can be reached from this '
-    'computer. It likely has no {family} connection.'
+    'computer. It may have no {family} connection.'
 )
 #: When the delegation is shared, a nameserver of the parent's that may have
 #: another one.
 PARENT_NAMESERVER = (
-    'Nameserver {name} of the [[parent]] isn\'t known to serve the zone '
+    'Nameserver {name} of the [[parent]] isn\'t known to serve the zone at '
+    'every address, or to list the same nameservers for the [[parent]] '
     '({error}).'
+)
+#: When it is, but not that these are all of them.
+PARENT_DELEGATION = (
+    'The [[ns]] for the [[parent]] itself couldn\'t be looked up one level '
+    'above it, so it may have more nameservers than were found.'
+)
+#: When the server that answered isn't one of them.
+ANSWERED_BY = (
+    'The [[ns]] came from a server at {address}, which isn\'t one of the '
+    'nameservers that were checked. It may serve something else.'
 )
 
 #: What a DS record is, going by the keys that are served.

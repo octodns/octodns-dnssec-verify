@@ -301,10 +301,8 @@ class ZoneFacts:
         :attr:`~octodns_dnssec_verify.observe.ZoneObservation.set_aside`, all
         of them are in :attr:`unchecked` too.
         '''
-        aside = self.observation.set_aside
-        return tuple(
-            s for s in self.servers if any(s.observation is a for a in aside)
-        )
+        aside = {id(server) for server in self.observation.set_aside}
+        return tuple(s for s in self.servers if id(s.observation) in aside)
 
     @property
     def complete(self):
@@ -315,16 +313,16 @@ class ZoneFacts:
         records, whether the parent delegates to it or not: resolvers use the
         nameservers in those too, and there may be ones that weren't seen.
 
-        Addresses that this host has no way to don't count when their
+        Addresses that this host has no route to don't count when their
         nameserver answered at another one, see :attr:`set_aside`.
         '''
-        aside = self.set_aside
+        aside = {id(server) for server in self.set_aside}
         return bool(
             self.servers
             and all(
                 s.signed is not None and s.observation.ns is not None
                 for s in self.servers
-                if not any(s is a for a in aside)
+                if id(s) not in aside
             )
             and not self.observation.nameserver_errors
             and not self.observation.budget_exhausted

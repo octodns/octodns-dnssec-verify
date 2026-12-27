@@ -103,6 +103,7 @@ from octodns_dnssec_verify.validate import (
     VALIDATES,
     Chain,
     signed_by,
+    soa_signatures,
     validate,
 )
 
@@ -672,6 +673,37 @@ class TestLimits(ValidateTestCase):
         )
         self.assertEqual(VALID, facts.servers[0].dnskey_signatures[0].result)
         self.assert_chain((UNKNOWN, CHECK_LIMIT), facts)
+
+    def test_with_other_keys(self):
+        # the limits go for the keys that are given, not the ones it serves
+        other = make_key(flags=256)
+        observed = signed_server((self.ksk, other), (self.ksk,), (self.ksk,))
+        fields = self.good.split()
+        fields[6] = str(dns.dnssec.key_id(other[1]))
+        others = self.bad(' '.join(fields), MAX_SIGNATURES)
+        first, second = self.validate(
+            (self.server([*others, self.good]), observed), self.ds
+        ).servers
+        self.assertEqual(VALID, first.soa_signatures[-1].result)
+        self.assertFalse(any(s.limited for s in first.soa_signatures))
+        # with its own it's what validate has
+        self.assertEqual(
+            first.soa_signatures, soa_signatures(first, first.keys, NOW)
+        )
+        # the other one's take up all that are checked, and it doesn't have the
+        # key that made the good one
+        found = soa_signatures(first, second.keys, NOW)
+        self.assertEqual(INVALID, signed_by(found, second.keys))
+        self.assertFalse(any(s.limited for s in found))
+        # with both of them there's one too many
+        both = {*first.keys, *second.keys}
+        found = soa_signatures(first, both, NOW)
+        self.assertEqual(MAX_SIGNATURES, sum(bool(s.results) for s in found))
+        self.assertTrue(found[-1].limited)
+        self.assertEqual(NOT_CHECKED, signed_by(found, both))
+        # as of the time that's given
+        found = soa_signatures(first, first.keys, EXPIRATION + 1)
+        self.assertFalse(any(s.current for s in found))
 
     def test_dont_count(self):
         # those by no usable key don't take a check

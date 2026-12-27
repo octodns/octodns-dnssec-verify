@@ -32,6 +32,9 @@ dependencies = [
     "octodns>=1.5.0",
 ]
 
+[project.scripts]
+octodns-dnssec-verify = "octodns_dnssec_verify.cmds.verify:main"
+
 [project.urls]
 Homepage = "https://github.com/octodns/octodns-dnssec-verify"
 Source = "https://github.com/octodns/octodns-dnssec-verify"

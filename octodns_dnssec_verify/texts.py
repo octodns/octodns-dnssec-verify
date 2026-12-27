@@ -66,6 +66,21 @@ from .checks import (
     ZONE_SIGNED,
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED, UNREACHABLE
+from .provider import (
+    CANT_COMPARE,
+    IN_PROGRESS,
+    KEYS_NOT_IN_USE,
+    KEYS_NOT_REPORTED,
+    KEYS_WITHOUT_DS,
+    NOT_READY,
+    NOT_REPORTED,
+    NOT_SERVED,
+    NOT_SIGNING,
+    PROVIDER_FAILED,
+    SEVERAL_SIGNERS,
+    SIGNING_UNKNOWN,
+    WITHDRAWING,
+)
 from .validate import (
     BAD_PROTOCOL,
     CHECK_LIMIT,
@@ -461,6 +476,14 @@ REJECT_BY_DS = f'{REJECT_THERE}<<digest_unchecked>>'
 ACCEPT_CHECKED = '[[validating]] accept the zone <<from every checked>>'
 REJECT_CHECKED = (
     '[[validating]] reject the zone\'s answers <<from every checked>>'
+)
+
+#: In the details of a zone that isn't protected yet when no provider reports a
+#: DS record for it.
+NO_FIRST_DS = (
+    'Which [[ds]] the zone needs, and whether it\'s ready for that, isn\'t '
+    'known, because octoDNS didn\'t get the zone\'s keys from your DNS '
+    'provider. The provider may show the [[ds]] itself.'
 )
 
 #: What a verdict says, by its status and its first reason. Without one for that
@@ -891,6 +914,34 @@ FINDINGS = {
         'There are records without one that\'s known to be, see the other '
         'results.',
     ),
+    ('dnskey-provider', CANT_TELL): (
+        'The served [[dnskeys]] weren\'t compared with the keys that your DNS '
+        'provider has, because those couldn\'t be looked up.',
+        '',
+    ),
+    ('dnskey-provider', DIFFERENT): (
+        'At least one nameserver doesn\'t have the same keys as your DNS '
+        'provider.',
+        'That\'s normal for a short time after signing is turned on or the '
+        'zone\'s keys change. If it lasts, some nameservers may belong to '
+        'another DNS provider or not get updates.',
+    ),
+    ('dnskey-provider', CANT_COMPARE): (
+        'It isn\'t known whether the nameservers serve the same [[dnskeys]] as '
+        'your DNS provider has.',
+        'For at least one key it only reports a [[ds]] with a [[digest]] type '
+        'that can\'t be checked on this computer.',
+    ),
+    ('dnskey-provider', KEYS_NOT_REPORTED): (
+        'The served [[dnskeys]] weren\'t compared with the keys that your DNS '
+        'provider has, because it doesn\'t report them to octoDNS.',
+        'Some providers don\'t. The other checks don\'t need it.',
+    ),
+    ('dnskey-provider', SAME): (
+        '<<on every keys>>, the keys are the same as at your DNS provider, as '
+        'far as that reports them.',
+        '',
+    ),
     ('dnskey-consistent', DIFFERENT): (
         '<<keys_served>>',
         'That\'s normal for a short time after the zone\'s keys change. If '
@@ -1032,6 +1083,18 @@ KEY_UNUSED = (
     '{Servers}: resolvers don\'t use the key with [[tag]] {keys} because '
     '{problem}.'
 )
+#: A key that only one side has.
+PROVIDER_KEY_REASONS = {
+    NOT_REPORTED: '{Servers}: the key with [[tag]] {keys} is served, but your '
+    'DNS provider doesn\'t report it.',
+    NOT_SERVED: '{Servers}: the key with [[tag]] {keys} isn\'t served, but '
+    '{provider} reports it.',
+    UNKNOWN_DIGEST_TYPE: '{Servers}: a key with [[tag]] {keys} is served, but '
+    'it isn\'t known whether it\'s the one that {provider} reports.',
+}
+#: A provider, by its name in the config, whose keys aren't known.
+PROVIDER_ERROR = 'Looking up the keys at {provider} failed ({error}).'
+PROVIDER_NOT_REPORTING = '{provider} didn\'t report any keys for the zone.'
 KEYS_SERVED = '{Servers}: keys with [[tag]] {keys}.'
 
 _TOO_MANY = (
@@ -1226,3 +1289,70 @@ ONES = {False: 'one is', True: 'it\'s'}
 ERROR_UNKNOWN = 'the reason isn\'t known'
 #: For something that has no text, which tests see to that there isn't.
 MISSING = 'There\'s no explanation for this: {key}.'
+
+#: What a provider has in the way of it, by the provider's name in the config.
+PROVIDER_BLOCKERS = {
+    IN_PROGRESS: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it\'s '
+    'still changing how it signs the zone.',
+    KEYS_NOT_IN_USE: 'Your DNS provider {provider} reports no key that\'s ready '
+    'for a [[ds]]. The key has to be in use for signing at every provider that '
+    'has it.',
+    KEYS_WITHOUT_DS: 'Your DNS provider {provider} reports no key that '
+    'octoDNS has a [[ds]] for.',
+    PROVIDER_FAILED: 'It isn\'t known whether your DNS provider {provider} is '
+    'ready for a [[ds]], because looking that up failed ({error}).',
+    NOT_READY: 'Your DNS provider {provider} isn\'t ready for a [[ds]].',
+    NOT_SIGNING: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it '
+    'doesn\'t sign the zone.',
+    SIGNING_UNKNOWN: 'It isn\'t known whether your DNS provider {provider} is '
+    'ready for a [[ds]], because it doesn\'t tell whether it signs the zone.',
+    SEVERAL_SIGNERS: 'More than one DNS provider can sign the zone '
+    '({provider}). octoDNS doesn\'t coordinate keys between providers, so it '
+    'gives no [[ds]] for that.',
+    WITHDRAWING: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it '
+    'has asked the [[parent]] to withdraw the zone\'s [[dss]].',
+}
+#: The heading of a first DS record's part, by whether it's a go.
+FIRST_DS_TITLES = {False: 'First DS: no go', True: 'First DS: go'}
+#: The status of a zone that something went wrong with.
+ZONE_NOT_CHECKED = 'Not checked'
+#: What went wrong when a zone that's named isn't there, and it could be one of a
+#: dynamic zone that can't be expanded.
+NOT_FOUND = (
+    'Requested zone "{zone}" not found in config. It may be one that a dynamic '
+    'zone stands for, {dynamic} or a later one, and {dynamic} couldn\'t be '
+    'expanded: {error}'
+)
+#: The same for the source zone of an alias zone.
+SOURCE_NOT_FOUND = (
+    'Source zone "{zone}" of the alias zone not found in config. It may be one '
+    'that a dynamic zone stands for, {dynamic} or a later one, and {dynamic} '
+    'couldn\'t be expanded: {error}'
+)
+#: What went wrong for a zone whose name can't be one.
+CONFIG_NAMELESS = 'The config has a zone without a name'
+LISTED_NAMELESS = 'The source {source} lists a zone without a name'
+LISTED_INVALID = 'The source {source} lists {name}, that\'s no name of a zone'
+LISTED_NOT_TEXT = (
+    'The source {source} lists {value}, that isn\'t text, so it\'s no name of a '
+    'zone'
+)
+#: What's shown in place of the name of one without any.
+NAMELESS = '""'
+#: What went wrong for a dynamic zone after one like that.
+NOT_EXPANDED = (
+    'Not expanded, because the dynamic zone {dynamic} comes before it and '
+    'couldn\'t be: {error}'
+)
+#: What went wrong when a DS record can't be read, and where that one is from.
+INVALID_RECORD = (
+    'the {type} record "{record}" from {origin} isn\'t valid: {error}'
+)
+FROM_PARENT = 'the parent zone'
+FROM_PROVIDER = 'your DNS provider ({provider})'
+#: After all zones, how many have which status.
+ZONES_CHECKED = 'Zones: {found}.'
+NO_ZONES = (
+    'There are no zones to check. None in the config have dnssec.enabled set '
+    'to true. To check others, name them.'
+)

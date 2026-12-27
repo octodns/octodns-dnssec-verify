@@ -36,6 +36,7 @@ from .checks import (
     SignatureDetail,
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED
+from .provider import ProviderBlocker, ProviderDetail, ProviderKeyDetail
 from .validate import (
     DNSKEY_SIGNATURE,
     DS_UNKNOWN,
@@ -141,6 +142,11 @@ class FirstDsText:
     '''
 
     go: bool
+    #: What's in the way, each reason once. Those of the providers are in
+    #: :mod:`octodns_dnssec_verify.provider`, the others in
+    #: :mod:`octodns_dnssec_verify.verdict` and what that uses. Without records
+    #: there are the verdict's too, for the one that has the least in the way.
+    reasons: tuple[str, ...]
     summary: str
     #: What that means.
     meaning: str
@@ -169,16 +175,24 @@ class Explanation:
     first_ds: FirstDsText | None = None
 
 
-def _untrusted(text):
+def escaped(text):
     '''
     Text that came from the DNS or quotes it, with everything that could do
     something to a terminal or a log escaped the way it is in names, and
     backslashes, so that none can pass for that.
     '''
-    return _name(str(text).replace('\\', '\\\\'))
+    return escaped_name(str(text).replace('\\', '\\\\'))
 
 
-def _name(name):
+def quoted(text):
+    '''
+    The same in quotes, for a name from the config: that can be empty and have
+    commas and quotes.
+    '''
+    return '"{}"'.format(escaped(text).replace('"', '\\"'))
+
+
+def escaped_name(name):
     '''
     The same for a name, which has its backslashes escaped as it is.
     '''
@@ -194,7 +208,7 @@ def _name(name):
 def _error(error):
     # some of dnspython's have several lines
     text = ' '.join(str(error or '').split()) or texts.ERROR_UNKNOWN
-    text = _untrusted(text).rstrip('.')
+    text = escaped(text).rstrip('.')
     return text if len(text) <= _MAX_ERROR else f'{text[:_MAX_ERROR]}...'
 
 
@@ -410,13 +424,13 @@ class _Writer:
     def servers(self, observations, others=()):
         # by name with their addresses, others are names without any
         addresses = dict(
-            _grouped((_name(s.name), s.address) for s in observations)
+            _grouped((escaped_name(s.name), s.address) for s in observations)
         )
         names = [
-            f'{name} ({_untrusted(", ".join(dict.fromkeys(found)))})'
+            f'{name} ({escaped(", ".join(dict.fromkeys(found)))})'
             for name, found in addresses.items()
         ]
-        names += [n for n in map(_name, others) if n not in addresses]
+        names += [n for n in map(escaped_name, others) if n not in addresses]
         prefix = texts.NAMESERVER if len(names) == 1 else texts.NAMESERVERS
         return f'{prefix} {_join(names)}'
 
@@ -426,7 +440,7 @@ class _Writer:
 
     def ds(self, template, ds, **values):
         rdata = ds.rdata
-        text = texts.DS_RECORD.format(record=_untrusted(rdata.to_text()))
+        text = texts.DS_RECORD.format(record=escaped(rdata.to_text()))
         return self.write(
             template,
             **{
@@ -577,7 +591,7 @@ def _nameserver_details(writer, finding, details, observation):
         if detail.reason in (NOT_ON_ALL, ONLY_AT_PARENT, ONLY_IN_ZONE):
             yield writer.write(
                 texts.NAMESERVER_REASONS[detail.reason],
-                name=_name(detail.name),
+                name=escaped_name(detail.name),
                 servers=detail.listed_by and writer.servers(detail.listed_by),
             )
         elif detail.server is None:
@@ -588,7 +602,7 @@ def _nameserver_details(writer, finding, details, observation):
                     if detail.name in known
                     else texts.NAMESERVER_NOT_CHECKED
                 ),
-                name=_name(detail.name),
+                name=escaped_name(detail.name),
                 error=_error(observation.nameserver_errors[detail.name]),
             )
         elif id(detail.server) not in aside:
@@ -641,16 +655,42 @@ def _signature_details(writer, details):
         )
 
 
+def _provider_details(writer, details):
+    for detail in details:
+        provider = quoted(detail.provider)
+        if detail.error is None:
+            yield writer.write(texts.PROVIDER_NOT_REPORTING, provider=provider)
+        else:
+            yield writer.write(
+                texts.PROVIDER_ERROR,
+                provider=provider,
+                error=_error(detail.error),
+            )
+
+
+def _provider_key_details(writer, details):
+    for (reason, key_tag, _, provider), servers in _grouped(
+        ((d.reason, d.key_tag, d.algorithm, d.provider), d.server.observation)
+        for d in details
+    ):
+        yield writer.on_servers(
+            _lookup(texts.PROVIDER_KEY_REASONS, reason),
+            servers,
+            keys=key_tag,
+            provider=None if provider is None else quoted(provider),
+        )
+
+
 def _details(writer, finding, facts):
     observation = facts.observation
     if finding.check == 'parent-ds':
         for ds in facts.ds or ():
-            yield _untrusted(ds.rdata.to_text())
+            yield escaped(ds.rdata.to_text())
     if finding.check == 'delegation':
         error = observation.not_delegated
         if error is not None and not error.exists:
             yield writer.write(
-                texts.NAME_DOESNT_EXIST, parent=_name(error.parent)
+                texts.NAME_DOESNT_EXIST, parent=escaped_name(error.parent)
             )
         elif error is None and observation.delegation is None:
             yield writer.write(
@@ -671,6 +711,10 @@ def _details(writer, finding, facts):
         yield from _key_details(writer, finding.details)
     elif kind is SignatureDetail:
         yield from _signature_details(writer, finding.details)
+    elif kind is ProviderDetail:
+        yield from _provider_details(writer, finding.details)
+    elif kind is ProviderKeyDetail:
+        yield from _provider_key_details(writer, finding.details)
     if finding.check == 'nameservers-answer':
         for family, servers in _grouped(
             (_family(server), server) for server in observation.servers
@@ -718,7 +762,7 @@ def _all_fail(finding):
             for d in finding.details
         )
     return finding.check == 'nameservers-signed' or all(
-        d.reason in _NOT_SIGNED for d in finding.details
+        getattr(d, 'reason', None) in _NOT_SIGNED for d in finding.details
     )
 
 
@@ -813,14 +857,20 @@ def _verdict(evaluation):
         'family': facts.observation.unreachable_family,
         **_closest(verdict.closest),
     }
+    more = []
+    if verdict.status == PENDING and evaluation.first_ds is None:
+        more.append(writer.write(texts.NO_FIRST_DS))
     return VerdictText(
         status=verdict.status,
         reasons=verdict.reasons,
         title=_lookup(texts.STATUSES, verdict.status),
         summary=writer.write(summary),
-        details=tuple(
-            writer.write(_lookup(texts.VERDICT_REASONS, reason), **values)
-            for reason in reasons
+        details=(
+            *(
+                writer.write(_lookup(texts.VERDICT_REASONS, reason), **values)
+                for reason in reasons
+            ),
+            *more,
         ),
         terms=writer.terms,
     )
@@ -868,29 +918,44 @@ def _blockers(writer, blockers):
             yield writer.ds(template, ds, **values)
 
 
+def _provider_blockers(writer, blockers):
+    for blocker in blockers:
+        yield writer.write(
+            _lookup(texts.PROVIDER_BLOCKERS, blocker.reason),
+            provider=', '.join(
+                map(quoted, (blocker.provider, *blocker.others))
+            ),
+            error=_error(blocker.error),
+        )
+
+
 def _any_ds_needs(writer, evaluation, reasons):
     # What's in the way when there's no DS record to look at: what the verdict
     # has against the one that's closest. When there's nothing it depends on
-    # which one is published.
+    # which one is published. By reason.
     verdict, facts = evaluation.verdict, evaluation.facts
     if facts.ds is None:
         # it isn't about that then, but it would be if the parent has none
         verdict = evaluate(facts.observation, (), facts.now).verdict
     if verdict.status != PENDING:
-        return
-    for reason in verdict.reasons:
-        if reason not in reasons | _OF_ZONE:
-            yield writer.write(
-                _lookup(texts.VERDICT_REASONS, reason),
-                **_closest(verdict.closest),
-            )
+        return {}
+    return {
+        reason: writer.write(
+            _lookup(texts.VERDICT_REASONS, reason), **_closest(verdict.closest)
+        )
+        for reason in verdict.reasons
+        if reason not in reasons | _OF_ZONE
+    }
 
 
 def _first_ds(evaluation):
     first_ds, facts = evaluation.first_ds, evaluation.facts
-    blockers = first_ds.blockers
+    of_providers = [
+        b for b in first_ds.blockers if isinstance(b, ProviderBlocker)
+    ]
+    blockers = [b for b in first_ds.blockers if b not in of_providers]
     if facts.observation.delegation is None:
-        # that goes without saying
+        # that goes without saying, in the reasons too
         blockers = [b for b in blockers if b.reason != INCOMPLETE]
     reasons = {b.reason for b in blockers}
     writer = _Writer(
@@ -898,16 +963,19 @@ def _first_ds(evaluation):
         nothing_else=reasons == {SHARED_DELEGATION},
         signature_valid=_not_valid(evaluation.findings),
     )
-    details = list(_blockers(writer, blockers))
-    needs = []
+    details = [
+        *_provider_blockers(writer, of_providers),
+        *_blockers(writer, blockers),
+    ]
+    needs = {}
     if not first_ds.candidates:
-        needs += _any_ds_needs(writer, evaluation, reasons)
+        needs = _any_ds_needs(writer, evaluation, reasons)
     # that nothing was found that has to be put right
-    unknown = not needs and reasons <= {
-        DS_UNKNOWN,
-        NO_CANDIDATES,
-        SHARED_DELEGATION,
-    }
+    unknown = (
+        not of_providers
+        and not needs
+        and reasons <= {DS_UNKNOWN, NO_CANDIDATES, SHARED_DELEGATION}
+    )
     if first_ds.go:
         summary, meaning = texts.FIRST_DS_GO
     elif not first_ds.candidates and writer.is_so('provider_shows') == 1:
@@ -921,12 +989,15 @@ def _first_ds(evaluation):
     one = len(first_ds.candidates) == 1
     return FirstDsText(
         go=first_ds.go,
+        reasons=tuple(
+            sorted({b.reason for b in (*of_providers, *blockers)} | {*needs})
+        ),
         summary=writer.write(summary, these=texts.THESE[one]),
         meaning=writer.write(meaning, ones=texts.ONES[one]),
         records=tuple(
-            _untrusted(ds.rdata.to_text()) for ds in first_ds.candidates
+            escaped(ds.rdata.to_text()) for ds in first_ds.candidates
         ),
-        details=tuple(dict.fromkeys((*details, *needs))),
+        details=tuple(dict.fromkeys((*details, *needs.values()))),
         notes=tuple(
             writer.write(
                 _lookup(texts.VERDICT_REASONS, note),
@@ -953,7 +1024,7 @@ def explain(evaluation):
     '''
     facts = evaluation.facts
     return Explanation(
-        zone=_name(facts.observation.zone_name),
+        zone=escaped_name(facts.observation.zone_name),
         verdict=_verdict(evaluation),
         findings=tuple(_finding(f, facts) for f in evaluation.findings),
         first_ds=(

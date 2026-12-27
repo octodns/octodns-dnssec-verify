@@ -282,6 +282,8 @@ EITHER[nothing_else][0]
     ''
 EITHER[nothing_else][1]
     'Nothing else was found in the way. '
+NO_FIRST_DS
+    "Which [[ds]] the zone needs, and whether it's ready for that, isn't known, because octoDNS didn't get the zone's keys from your DNS provider. The provider may show the [[ds]] itself."
 VERDICTS[('undelegated', None)]
     "The [[parent]] has no [[ns]] for the zone, so resolvers can't find its nameservers."
 VERDICTS[('undelegated', 'ds-without-delegation')]
@@ -586,6 +588,26 @@ FINDINGS[('signature-validity', 'some-current')][0]
     'The [[signatures]] that are known to be correct are valid now.'
 FINDINGS[('signature-validity', 'some-current')][1]
     "There are records without one that's known to be, see the other results."
+FINDINGS[('dnskey-provider', 'cant-tell')][0]
+    "The served [[dnskeys]] weren't compared with the keys that your DNS provider has, because those couldn't be looked up."
+FINDINGS[('dnskey-provider', 'cant-tell')][1]
+    ''
+FINDINGS[('dnskey-provider', 'different')][0]
+    "At least one nameserver doesn't have the same keys as your DNS provider."
+FINDINGS[('dnskey-provider', 'different')][1]
+    "That's normal for a short time after signing is turned on or the zone's keys change. If it lasts, some nameservers may belong to another DNS provider or not get updates."
+FINDINGS[('dnskey-provider', 'cant-compare')][0]
+    "It isn't known whether the nameservers serve the same [[dnskeys]] as your DNS provider has."
+FINDINGS[('dnskey-provider', 'cant-compare')][1]
+    "For at least one key it only reports a [[ds]] with a [[digest]] type that can't be checked on this computer."
+FINDINGS[('dnskey-provider', 'keys-not-reported')][0]
+    "The served [[dnskeys]] weren't compared with the keys that your DNS provider has, because it doesn't report them to octoDNS."
+FINDINGS[('dnskey-provider', 'keys-not-reported')][1]
+    "Some providers don't. The other checks don't need it."
+FINDINGS[('dnskey-provider', 'same')][0]
+    '<<on every keys>>, the keys are the same as at your DNS provider, as far as that reports them.'
+FINDINGS[('dnskey-provider', 'same')][1]
+    ''
 FINDINGS[('dnskey-consistent', 'different')][0]
     '<<keys_served>>'
 FINDINGS[('dnskey-consistent', 'different')][1]
@@ -694,6 +716,16 @@ KEY_PROBLEMS[unsupported-algorithm]
     "they aren't expected to support its [[algorithm]]"
 KEY_UNUSED
     "{Servers}: resolvers don't use the key with [[tag]] {keys} because {problem}."
+PROVIDER_KEY_REASONS[not-reported]
+    "{Servers}: the key with [[tag]] {keys} is served, but your DNS provider doesn't report it."
+PROVIDER_KEY_REASONS[not-served]
+    "{Servers}: the key with [[tag]] {keys} isn't served, but {provider} reports it."
+PROVIDER_KEY_REASONS[unknown-digest-type]
+    "{Servers}: a key with [[tag]] {keys} is served, but it isn't known whether it's the one that {provider} reports."
+PROVIDER_ERROR
+    'Looking up the keys at {provider} failed ({error}).'
+PROVIDER_NOT_REPORTING
+    "{provider} didn't report any keys for the zone."
 KEYS_SERVED
     '{Servers}: keys with [[tag]] {keys}.'
 SERVER_REASONS[chain][check-limit]
@@ -858,3 +890,53 @@ ERROR_UNKNOWN
     "the reason isn't known"
 MISSING
     "There's no explanation for this: {key}."
+PROVIDER_BLOCKERS[in-progress]
+    "Your DNS provider {provider} isn't ready for a [[ds]], it's still changing how it signs the zone."
+PROVIDER_BLOCKERS[keys-not-in-use]
+    "Your DNS provider {provider} reports no key that's ready for a [[ds]]. The key has to be in use for signing at every provider that has it."
+PROVIDER_BLOCKERS[keys-without-ds]
+    'Your DNS provider {provider} reports no key that octoDNS has a [[ds]] for.'
+PROVIDER_BLOCKERS[provider-lookup-failed]
+    "It isn't known whether your DNS provider {provider} is ready for a [[ds]], because looking that up failed ({error})."
+PROVIDER_BLOCKERS[not-ready]
+    "Your DNS provider {provider} isn't ready for a [[ds]]."
+PROVIDER_BLOCKERS[not-signing]
+    "Your DNS provider {provider} isn't ready for a [[ds]], it doesn't sign the zone."
+PROVIDER_BLOCKERS[signing-unknown]
+    "It isn't known whether your DNS provider {provider} is ready for a [[ds]], because it doesn't tell whether it signs the zone."
+PROVIDER_BLOCKERS[several-signers]
+    "More than one DNS provider can sign the zone ({provider}). octoDNS doesn't coordinate keys between providers, so it gives no [[ds]] for that."
+PROVIDER_BLOCKERS[withdrawing]
+    "Your DNS provider {provider} isn't ready for a [[ds]], it has asked the [[parent]] to withdraw the zone's [[dss]]."
+FIRST_DS_TITLES[False]
+    'First DS: no go'
+FIRST_DS_TITLES[True]
+    'First DS: go'
+ZONE_NOT_CHECKED
+    'Not checked'
+NOT_FOUND
+    'Requested zone "{zone}" not found in config. It may be one that a dynamic zone stands for, {dynamic} or a later one, and {dynamic} couldn\'t be expanded: {error}'
+SOURCE_NOT_FOUND
+    'Source zone "{zone}" of the alias zone not found in config. It may be one that a dynamic zone stands for, {dynamic} or a later one, and {dynamic} couldn\'t be expanded: {error}'
+CONFIG_NAMELESS
+    'The config has a zone without a name'
+LISTED_NAMELESS
+    'The source {source} lists a zone without a name'
+LISTED_INVALID
+    "The source {source} lists {name}, that's no name of a zone"
+LISTED_NOT_TEXT
+    "The source {source} lists {value}, that isn't text, so it's no name of a zone"
+NAMELESS
+    '""'
+NOT_EXPANDED
+    "Not expanded, because the dynamic zone {dynamic} comes before it and couldn't be: {error}"
+INVALID_RECORD
+    'the {type} record "{record}" from {origin} isn\'t valid: {error}'
+FROM_PARENT
+    'the parent zone'
+FROM_PROVIDER
+    'your DNS provider ({provider})'
+ZONES_CHECKED
+    'Zones: {found}.'
+NO_ZONES
+    'There are no zones to check. None in the config have dnssec.enabled set to true. To check others, name them.'

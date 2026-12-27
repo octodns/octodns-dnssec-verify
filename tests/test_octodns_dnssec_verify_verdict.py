@@ -250,6 +250,28 @@ class TestVerdict(TestCase):
             found = look_up(*servers, parent_ds=())
             self.assert_verdict(PENDING, (), {'parent-ds'}, found)
 
+    def test_keys_not_shared_own_unverifiable(self):
+        # The first one's signature can't be checked with its own keys, that
+        # the other one doesn't have the key isn't told as well
+        ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        validate_rrsig = dns.dnssec.validate_rrsig
+
+        def check(rrset_, rrsig, keys, now):
+            if rrsig.key_tag == dns.dnssec.key_id(z1[1]):
+                raise dns.dnssec.UnsupportedAlgorithm()
+            validate_rrsig(rrset_, rrsig, keys, now=now)
+
+        with patch('dns.dnssec.validate_rrsig', check):
+            found = look_up(
+                signed_server((ksk, z1, z2), (ksk,), (z1,)),
+                signed_server((ksk, z2), (ksk,), (z2,), name=NS2),
+                parent_ds=(ds_for(ZONE, ksk),),
+            )
+        self.assertEqual(
+            (UNVERIFIED, (SIGNATURE_UNVERIFIABLE,)),
+            (found.verdict.status, found.verdict.reasons),
+        )
+
     def test_keys_not_shared_same_tag(self):
         # what the other one serves in place of the key has its key tag and
         # algorithm, it isn't that key
@@ -828,6 +850,36 @@ class TestVerdict(TestCase):
             {'parent-ds', 'dnskey-signature', 'soa-signature'},
             found,
         )
+
+    def test_pending_algorithms(self):
+        # Keys of two algorithms sign the DNSKEY records of both servers. For
+        # one of these the servers have the same zone signing key, for the
+        # other each has its own. Whichever is tried first, what's in the way
+        # with one isn't taken for the other.
+        for shared, own in ((13, 8), (8, 13)):
+            ksks = make_key(shared), make_key(own)
+            z = make_key(shared, flags=256)
+            servers = []
+            for name in (NS1, NS2):
+                other = make_key(own, flags=256)
+                servers.append(
+                    signed_server(
+                        (*ksks, z, other), ksks, (z, other), name=name
+                    )
+                )
+            found = look_up(*servers, parent_ds=())
+            self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+            self.assertIsNone(found.verdict.closest)
+            # with something in the way of both
+            found = look_up(
+                *servers,
+                parent_ds=(),
+                nameserver_errors={NS3: 'it has no addresses'},
+            )
+            self.assertEqual((INCOMPLETE,), found.verdict.reasons)
+            self.assertEqual(
+                ds_for(ZONE, ksks[0]), found.verdict.closest.rdata.to_text()
+            )
 
     def test_pending_many_keys(self):
         # Each server's DNSKEY records are signed by as many keys as are

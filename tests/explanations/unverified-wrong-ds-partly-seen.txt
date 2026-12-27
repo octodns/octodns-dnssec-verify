@@ -45,3 +45,5 @@ Delegation: The NS records in the parent zone that say which nameservers serve y
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
 Chain of trust: How a resolver gets from the parent zone to your records: the DS record vouches for one of your zone's keys, that key signs your zone's DNSKEY records, and those keys sign everything else.
 SOA record: A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too.
+
+Zones: 1 not verified.

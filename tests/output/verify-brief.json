@@ -1,0 +1,32 @@
+{
+  "zones": {
+    "example.com.": {
+      "error": null,
+      "verdict": {
+        "status": "pending",
+        "reasons": [],
+        "title": "Not protected yet",
+        "summary": "The zone is signed, but the parent zone has no DS record for the zone, so resolvers don't check the signatures.",
+        "details": []
+      }
+    },
+    "example.net.": {
+      "error": null,
+      "verdict": {
+        "status": "broken",
+        "reasons": [
+          "fails-on-all"
+        ],
+        "title": "Broken",
+        "summary": "Validating resolvers reject the zone's answers from every nameserver, so the zone doesn't work for people who use those resolvers.",
+        "details": []
+      }
+    }
+  },
+  "glossary": {
+    "Signature": "An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.",
+    "Parent zone": "The zone one level up from yours. For example, the parent zone of example.com. is com.",
+    "DS record": "A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.",
+    "Validating resolvers": "DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1."
+  }
+}

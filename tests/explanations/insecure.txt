@@ -1,15 +1,15 @@
 signed.tests. Not protected
-  No nameserver was seen serving the zone signed, and the parent zone has no DS record for it, so resolvers accept its answers without checking them. That's how a zone without DNSSEC works.
+  The zone isn't signed, and the parent zone has no DS record for it, so resolvers accept its answers without checking them. That's how a zone without DNSSEC works.
 
-[Note] No nameserver that answered enough to tell serves the zone fully signed.
+[Note] The zone isn't signed.
   That's how a zone without DNSSEC is meant to be.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): there are no DNSKEY records.
 
 [OK] The parent zone has no DS record for the zone.
 
-[OK] The delegation has the same nameservers as the zone's own NS records on every nameserver that returned those.
+[OK] On every nameserver, the zone's own NS records list the same nameservers as the delegation.
 
-[OK] Every nameserver that was asked answered at every address.
+[OK] Every nameserver answered at every address.
 
 First DS: no go
   The zone isn't known to be ready for a DS record in the parent zone yet.
@@ -21,6 +21,6 @@ Signature: An RRSIG record. It lets resolvers check that an answer comes from wh
 Parent zone: The zone one level up from yours. For example, the parent zone of example.com. is com.
 DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
 DNSKEY record: One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it.
-Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
 NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
-Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them.
+Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
+Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.

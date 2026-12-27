@@ -16,7 +16,7 @@ signed.tests. Not verified
 [OK] The parent zone has 1 DS record for the zone.
   - 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
 
-[OK] Every DS record in the parent zone has a digest type that up-to-date resolvers support.
+[OK] Every DS record in the parent zone has a digest type that resolvers support.
 
 NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
 Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.

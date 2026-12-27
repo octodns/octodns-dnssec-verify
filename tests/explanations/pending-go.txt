@@ -1,36 +1,36 @@
 signed.tests. Not protected yet
-  At least one nameserver serves the zone signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.
+  The zone is signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.
 
-[Note] At least one nameserver serves the zone signed, but the parent zone has no DS record for it.
+[Note] The zone is signed, but the parent zone has no DS record for it.
   Resolvers only check a zone's signatures when the parent zone has a DS record for it.
 
-[OK] The delegation has the same nameservers as the zone's own NS records on every nameserver that returned those.
+[OK] On every nameserver, the zone's own NS records list the same nameservers as the delegation.
 
-[OK] Every nameserver that was asked answered at every address.
+[OK] Every nameserver answered at every address.
 
-[OK] Every nameserver that answered enough to tell serves the zone signed.
+[OK] The zone is signed on every nameserver.
 
-[OK] The zone's DNSKEY records have a correct signature on every nameserver that was seen serving the zone signed.
+[OK] The zone's DNSKEY records have a correct signature on every nameserver.
 
-[OK] The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.
+[OK] The zone's SOA record has a correct signature on every nameserver.
 
-[OK] The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.
+[OK] The signatures that were checked are valid now on every nameserver.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 
-[OK] Every nameserver that was seen serving the zone signed has the same DNSKEY records.
+[OK] The DNSKEY records are the same on every nameserver.
 
 First DS: go
-  You can publish this DS record in the parent zone, usually through your registrar. The zone is ready for it from every nameserver, at every address that was checked.
-  Once it is published, up-to-date validating resolvers check the zone's signatures and refuse forged answers. From then on the zone has to stay signed, or it stops working for people who use those resolvers.
+  You can publish this DS record in the parent zone, usually through your registrar. The zone is ready for it on every nameserver.
+  Once it's published, validating resolvers check the zone's signatures and refuse forged answers. From then on the zone has to stay signed, or it stops working for people who use those resolvers.
   * 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
 
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
 Parent zone: The zone one level up from yours. For example, the parent zone of example.com. is com.
 DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
-Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
 NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
+Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
 DNSKEY record: One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it.
 SOA record: A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too.
 Key tag: A number that's computed from a key and used to refer to it.
-Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them.
+Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.

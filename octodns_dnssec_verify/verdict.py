@@ -589,8 +589,9 @@ def _blockers(trial):
         if problem is not None:
             yield Blocker(problem, ds)
     suitable = _suitable(trial)
+    aside = {id(server) for server in trial.set_aside}
     for server in trial.servers:
-        if any(server is s for s in trial.set_aside):
+        if id(server) in aside:
             continue
         if server.signed:
             found = [

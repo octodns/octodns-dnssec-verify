@@ -85,6 +85,7 @@ from octodns_dnssec_verify.validate import (
     UNSUPPORTED_ALGORITHM,
     VALIDATES,
     ServerFacts,
+    ZoneFacts,
     soa_signatures,
 )
 from octodns_dnssec_verify.verdict import (
@@ -812,7 +813,22 @@ class TestVerdict(TestCase):
             servers.append(
                 signed_server((*ksks, zsk), ksks, (zsk,), address=f'10.4.0.{i}')
             )
+        # and as many addresses that this host has no route to
+        aside = [
+            failed(
+                UNREACHABLE,
+                name=server_.name,
+                address=f'fd00::{i:x}',
+                no_route=True,
+            )
+            for i, server_ in enumerate(servers)
+        ]
         calls = Counter()
+        set_aside = ZoneFacts.set_aside.fget
+
+        def counted_aside(facts):
+            calls['set_aside'] += 1
+            return set_aside(facts)
 
         def counted(name):
             real = getattr(verdict_module, name)
@@ -830,8 +846,9 @@ class TestVerdict(TestCase):
             counted('_keys_blockers'),
             # comparing them compares all that they have
             patch.object(ServerFacts, '__eq__', side_effect=AssertionError),
+            patch.object(ZoneFacts, 'set_aside', property(counted_aside)),
         ):
-            found = look_up(*servers, parent_ds=())
+            found = look_up(*servers, *aside, parent_ds=())
         self.assertEqual(PENDING, found.verdict.status)
         self.assertIn(KEYS_NOT_SHARED, found.verdict.reasons)
         self.assertEqual(1, calls['_with_keys_of_others'])
@@ -842,6 +859,8 @@ class TestVerdict(TestCase):
         # a few for each pair, and for each candidate and server
         candidates = count * keys
         self.assertLess(calls['signed_by'], 4 * pairs + 4 * candidates * count)
+        # not for each server
+        self.assertLess(calls['set_aside'], 3 * candidates)
 
     def test_pending_closest(self):
         # Many keys sign the DNSKEY records of two servers, none of both, and

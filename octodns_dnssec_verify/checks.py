@@ -704,6 +704,7 @@ def check_chain(facts):
             tuple(DsDetail(ds, ds.problem, ds.matches) for ds in facts.ds),
         )
     details = []
+    aside = {id(server) for server in facts.set_aside}
     for server in facts.servers:
         # those with the strongest digest type never do better
         chain = (
@@ -711,9 +712,7 @@ def check_chain(facts):
             if server.any_digest.outcome == FAILS
             else server.strongest_digest
         )
-        if chain.outcome != VALIDATES and not any(
-            server is s for s in facts.set_aside
-        ):
+        if chain.outcome != VALIDATES and id(server) not in aside:
             details.append(ServerDetail(server, chain.reason))
     if facts.any_digest == FAILS:
         status, code = PROBLEM, FAILS

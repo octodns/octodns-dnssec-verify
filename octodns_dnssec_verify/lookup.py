@@ -6,6 +6,7 @@
 #
 
 from collections import namedtuple
+from itertools import chain
 from logging import getLogger
 
 import dns.exception
@@ -21,10 +22,12 @@ from octodns.idna import idna_decode
 
 try:
     # core private: _IterativeLookup
+    # Other modules import core's constants from here, for the error below
     from octodns.dnssec import (
         EDNS_PAYLOAD,
         MAX_REFERRALS,
         METHODS,
+        QUERY_TIMEOUT,
         ROOT_SERVERS,
         DsLookupError,
         _IterativeLookup,
@@ -36,6 +39,15 @@ except ImportError as e:
         f'{e}'
     ) from e
 
+__all__ = (
+    'EDNS_PAYLOAD',
+    'QUERY_TIMEOUT',
+    'Delegation',
+    'NotDelegatedError',
+    'find_delegation',
+    'nameserver_addresses',
+)
+
 log = getLogger('DnssecVerify')
 
 
@@ -43,7 +55,7 @@ class NotDelegatedError(DsLookupError):
     '''
     The authoritative servers for the zone that would be a name's parent
     answered that the name isn't delegated: there are no NS records for it
-    there, or it doesn't exist at all.
+    there, e.g. because it's an alias, or it doesn't exist at all.
     '''
 
     def __init__(self, message, parent, exists):
@@ -60,8 +72,8 @@ class Delegation(
     '''
     A zone's delegation, as its parent's servers gave it.
 
-    - **parent**: The parent zone, whose servers answered, a
-      :class:`dns.name.Name`.
+    - **parent**: The parent zone, the closest one enclosing the zone, whose
+      servers answered, a :class:`dns.name.Name`.
     - **nameservers**: The names of the nameservers it delegates to, a sorted
       list of :class:`dns.name.Name`.
     - **glue**: The addresses of the nameservers the referral had usable glue
@@ -94,9 +106,9 @@ class _DelegationLookup(_IterativeLookup):
     def delegation(self, name, start=None):
         '''
         Find a zone's delegation, the nameservers its parent's servers refer
-        it to, by following referrals until the referral to ``name`` itself.
+        it to.
 
-        :param name: The zone's name.
+        :param name: The zone's name, not the root's.
         :type name: dns.name.Name
         :param start: Where to start instead of the root servers, a zone and
                       its servers' addresses.
@@ -109,7 +121,7 @@ class _DelegationLookup(_IterativeLookup):
                  ``name`` isn't delegated.
         :raises dns.exception.DNSException: When no delegation can be found.
         '''
-        zone, response, ns_names = self._walk(name, start)
+        zone, response, ns_names = self._from_parent(name, start)
         if ns_names is not None:
             glue = {}
             for rrset in response.additional:
@@ -122,55 +134,96 @@ class _DelegationLookup(_IterativeLookup):
                         rdata.address for rdata in rrset
                     )
             return Delegation(zone, ns_names, glue, False)
-        if response.rcode() == dns.rcode.NXDOMAIN:
+        rrset = _answer(response, name, dns.rdatatype.NS)
+        if rrset:
+            # the parent's servers serve the zone too and answered from its
+            # apex
+            return Delegation(
+                zone, sorted(rdata.target for rdata in rrset), {}, True
+            )
+        # with an alias NXDOMAIN is about its target, the name itself exists,
+        # see RFC 2308 section 2.1
+        if response.rcode() == dns.rcode.NXDOMAIN and not _answer(
+            response, name, dns.rdatatype.CNAME
+        ):
             raise NotDelegatedError(
                 f'the authoritative servers for {zone} say {name} doesn\'t '
                 'exist, it isn\'t delegated in public DNS',
                 zone,
                 False,
             )
-        rrset = response.get_rrset(
-            response.answer, name, dns.rdataclass.IN, dns.rdatatype.NS
-        )
-        if not rrset:
-            raise NotDelegatedError(
-                f'the authoritative servers for {zone} have no delegation '
-                f'for {name}, it\'s a name inside {zone} rather than a zone '
-                'of its own',
-                zone,
-                True,
-            )
-        # the parent's servers serve the zone too and answered from its apex
-        return Delegation(
-            zone, sorted(rdata.target for rdata in rrset), {}, True
+        raise NotDelegatedError(
+            f'the authoritative servers for {zone} have no delegation '
+            f'for {name}, it\'s a name inside {zone} rather than a zone '
+            'of its own',
+            zone,
+            True,
         )
 
-    def _walk(self, name, start):
+    def _from_parent(self, name, start):
         '''
-        Follow referrals from the root servers, or ``start``, to the referral
-        to ``name`` itself, or to an authoritative response to an NS query for
-        it if that comes first. It's core's ``query``, which can't start
-        elsewhere or stop at the referral.
+        Ask the servers for ``name``'s parent zone for its NS records.
 
-        :return: The zone whose servers answered, their response and, for
-                 the referral to ``name``, its nameserver names, None for an
+        A server that's authoritative for several zones on the way to
+        ``name`` answers from the closest one, or refers to the cut below it,
+        without a sign of the zones it skipped. So when there are names
+        between the zone it's known to serve and ``name``, each is asked
+        about, from the top, to find the ones that are zones. That's one query
+        for each, and one more for ``name`` when there's a closer zone.
+
+        :return: The parent zone, its servers' response and, when that's the
+                 referral to ``name``, its nameserver names, None when it's an
                  authoritative response.
+        '''
+        if start is None:
+            start = (
+                dns.name.root,
+                [server[1] for server in ROOT_SERVERS]
+                + [server[2] for server in ROOT_SERVERS],
+            )
+        first, servers = start
+        first, servers, response, ns_names = self._walk(
+            name, first, iter(servers)
+        )
+        zone = first
+        for n in range(len(first) + 1, len(name)):
+            ancestor = name.split(n)[1]
+            zone, servers, answer, cut_ns_names = self._walk(
+                ancestor, zone, servers
+            )
+            if cut_ns_names is not None:
+                # core private: _addresses
+                servers = self._addresses(cut_ns_names, zone, answer, 0)
+                zone = ancestor
+            elif _answer(answer, ancestor, dns.rdatatype.NS):
+                # the same servers serve it
+                zone = ancestor
+        if zone != first:
+            zone, _, response, ns_names = self._walk(name, zone, servers)
+        return zone, response, ns_names
+
+    def _walk(self, name, zone, servers):
+        '''
+        Follow referrals from ``zone``'s servers to the referral to ``name``
+        itself, or to an authoritative response to an NS query for it if that
+        comes first. It's core's ``query``, which can't start elsewhere or
+        stop at the referral.
+
+        :param servers: An iterator of the zone's servers' addresses.
+
+        :return: The last zone it was referred to, an iterator of its servers'
+                 addresses, starting with the one that answered, its response
+                 and, for the referral to ``name``, its nameserver names, None
+                 for an authoritative response.
         '''
         query = dns.message.make_query(
             name, dns.rdatatype.NS, use_edns=0, payload=EDNS_PAYLOAD
         )
         query.flags &= ~dns.flags.RD
-        if start is None:
-            zone = dns.name.root
-            addresses = [server[1] for server in ROOT_SERVERS] + [
-                server[2] for server in ROOT_SERVERS
-            ]
-        else:
-            zone, addresses = start
         for _ in range(MAX_REFERRALS):
             referral = None
             # core private: _responses
-            for address, response in self._responses(query, addresses):
+            for address, response in self._responses(query, servers):
                 aa = response.flags & dns.flags.AA
                 rcode = response.rcode()
                 if aa and rcode in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
@@ -181,7 +234,7 @@ class _DelegationLookup(_IterativeLookup):
                         name,
                         dns.rcode.to_text(rcode),
                     )
-                    return zone, response, None
+                    return zone, chain([address], servers), response, None
                 if aa:
                     why = f'authoritative {dns.rcode.to_text(rcode)}'
                 else:
@@ -203,23 +256,28 @@ class _DelegationLookup(_IterativeLookup):
                     f'no usable response from the servers for {zone} to '
                     f'{name} NS'
                 )
-            bailiwick = zone
-            zone, ns_names = referral
+            cut, ns_names = referral
             self._log(
                 '%s, for %s, referred %s NS to %s: %s',
                 address,
-                bailiwick,
-                name,
                 zone,
+                name,
+                cut,
                 ', '.join(n.to_text() for n in ns_names),
             )
-            if zone == name:
-                return bailiwick, response, ns_names
+            if cut == name:
+                return zone, chain([address], servers), response, ns_names
             # core private: _addresses
-            addresses = self._addresses(ns_names, bailiwick, response, 0)
+            servers = self._addresses(ns_names, zone, response, 0)
+            zone = cut
         raise DsLookupError(
             f'gave up on {name} NS after {MAX_REFERRALS} referrals'
         )
+
+
+def _answer(response, name, rdtype):
+    # the records a response answers with for the name itself
+    return response.get_rrset(response.answer, name, dns.rdataclass.IN, rdtype)
 
 
 def _check_method(method):
@@ -272,16 +330,19 @@ def nameserver_addresses(zone_name, ns_name, method='resolver'):
 def _resolver_parent_servers(name):
     '''
     Find the zone's parent zone and its servers' addresses with the
-    system's resolver, the closest ancestor of ``name`` that has NS records.
+    system's resolver, the closest ancestor of ``name`` that has NS records of
+    its own, not those of the target of an alias.
     '''
     parent = name.parent()
     while True:
         try:
             answer = dns.resolver.resolve(parent.to_text(), 'NS')
-            break
+            if answer.rrset.name == parent:
+                break
         except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
-            # past the root this raises dns.name.NoParent, a DNSException
-            parent = parent.parent()
+            pass
+        # past the root this raises dns.name.NoParent, a DNSException
+        parent = parent.parent()
     addresses = []
     for rdata in answer:
         try:
@@ -305,6 +366,11 @@ def find_delegation(zone_name, method='resolver'):
     Find a zone's delegation by asking its parent's authoritative servers
     directly, without recursion.
 
+    Servers for a zone further up may serve the zone, or its parent, as well,
+    that doesn't make them the parent's. Each name between the closest zone
+    known and the zone is checked for being a zone, so what's returned or
+    raised is about the zone's actual parent.
+
     :param zone_name: The zone's (IDNA encoded) name.
     :type zone_name: str
     :param method: How to find the parent's servers, ``resolver`` to use the
@@ -317,11 +383,16 @@ def find_delegation(zone_name, method='resolver'):
 
     :raises NotDelegatedError: When the authoritative servers say the zone
                                isn't delegated.
-    :raises dns.exception.DNSException: When the delegation can't be found.
+    :raises dns.exception.DNSException: When the delegation can't be found,
+                                        the root zone has none.
     :raises ValueError: When ``method`` isn't a known lookup method.
     '''
     _check_method(method)
     name = dns.name.from_text(zone_name)
+    if name == dns.name.root:
+        raise dns.exception.DNSException(
+            'the root zone has no parent, so it has no delegation'
+        )
     start = _resolver_parent_servers(name) if method == 'resolver' else None
     return _DelegationLookup(idna_decode(zone_name)).delegation(
         name, start=start

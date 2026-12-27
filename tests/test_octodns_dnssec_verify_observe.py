@@ -371,6 +371,82 @@ class TestObserve(ObserveTestCase):
             seen.servers[0].error,
         )
 
+    def test_truncated_over_tcp(self):
+        # what's left out of a truncated answer isn't taken for not being
+        # there, the answers before it are kept
+        replies = {
+            **delegated({NS1: [ADDR1]}),
+            **addresses(NS1, ADDR1),
+            **signed_server(ADDR1),
+            (ADDR1, ZONE, 'DNSKEY'): {'aa': True, 'tc': True, 'tcp_tc': True},
+        }
+        seen, _, _, _ = self.observe(replies)
+        self.assert_statuses([(NS1, ADDR1, NO_ANSWER)], seen)
+        (server,) = seen.servers
+        self.assertEqual(
+            'DNSKEY query: its answer was truncated over TCP as well as UDP',
+            server.error,
+        )
+        self.assertIsNotNone(server.soa.rrset)
+        self.assertIsNone(server.dnskey)
+
+    def test_ancestor_answers(self):
+        # one that only serves the zone above says there are no such records,
+        # with that zone's SOA record
+        def empty(owner):
+            return {'aa': True, 'authority': [rrset(owner, 'SOA', SIGNED_SOA)]}
+
+        def observe(owner, rdtypes):
+            seen, _, _, _ = self.observe(
+                {
+                    **delegated({NS1: [ADDR1]}),
+                    **addresses(NS1, ADDR1),
+                    **signed_server(ADDR1),
+                    **{(ADDR1, ZONE, t): empty(owner) for t in rdtypes},
+                }
+            )
+            (server,) = seen.servers
+            return server
+
+        for owner in ('tests.', '.'):
+            server = observe(owner, ('SOA', 'DNSKEY', 'NS'))
+            self.assertEqual(
+                (LAME, dns.name.from_text(owner)),
+                (server.status, server.ancestor),
+            )
+            self.assertEqual(
+                f'answered the SOA query with authority for {owner}, it '
+                'doesn\'t serve the zone',
+                server.error,
+            )
+            self.assertEqual(
+                (None, None, None), (server.soa, server.dnskey, server.ns)
+            )
+
+        # the zone's own, in any case, is what there is to say that it has no
+        # DNSKEY records. One that has nothing to do with it says nothing.
+        for owner in ('Signed.TESTS.', 'example.', 'sub.signed.tests.'):
+            server = observe(owner, ('DNSKEY',))
+            self.assertEqual((OK, None), (server.status, server.ancestor))
+            self.assertEqual(Answer(), server.dnskey)
+
+    def test_unreachable_later(self):
+        # it has answered, so it can be reached
+        for rdtype in ('DNSKEY', 'NS'):
+            seen, _, _, _ = self.observe(
+                {
+                    **delegated({NS1: [ADDR1]}),
+                    **signed_server(ADDR1),
+                    (ADDR1, ZONE, rdtype): OSError(113, 'No route to host'),
+                }
+            )
+            (server,) = seen.servers
+            self.assertEqual(NO_ANSWER, server.status)
+            self.assertEqual(
+                f'{rdtype} query: [Errno 113] No route to host', server.error
+            )
+            self.assertIsNotNone(server.soa)
+
     def test_later_query_fails(self):
         # it answers that its SOA is unsigned and that it has no DNSKEY
         # records, then its NS query times out: what it answered is kept, an
@@ -514,6 +590,62 @@ class TestObserve(ObserveTestCase):
             [(s.name, s.in_parent) for s in seen.servers],
         )
         self.assertEqual(OK, seen.servers[2].status)
+
+    def chained(self, count):
+        # the parent delegates to n0, each one's NS records name the one after
+        # it and itself
+        names = [
+            dns.name.from_text(f'n{i:02d}.signed.tests.') for i in range(count)
+        ]
+        replies = delegated({names[0]: ['10.9.0.0']})
+        for i, name in enumerate(names):
+            replies.update(addresses(name, f'10.9.0.{i}'))
+            replies.update(
+                signed_server(f'10.9.0.{i}', ns=names[i : i + 2] + names[:1])
+            )
+        return names, replies
+
+    def test_nameservers_of_nameservers(self):
+        names, replies = self.chained(4)
+        seen, servers, _, _ = self.observe(replies)
+        self.assertEqual(
+            [(name, name == names[0]) for name in names],
+            [(s.name, s.in_parent) for s in seen.servers],
+        )
+        self.assertEqual({OK}, {s.status for s in seen.servers})
+        self.assertEqual({}, seen.nameserver_errors)
+        # each of them once
+        soas = [a for _, a, _, rdtype in servers.asked if rdtype == 'SOA']
+        self.assertEqual([f'10.9.0.{i}' for i in range(4)], soas)
+
+    def test_too_many_nameservers(self):
+        names, replies = self.chained(6)
+        # the last two are both new to the fourth
+        replies.update(signed_server('10.9.0.3', ns=names))
+        for limit, left in ((6, []), (5, names[5:]), (4, names[4:])):
+            with patch('octodns_dnssec_verify.observe.MAX_NAMESERVERS', limit):
+                seen, _, _, _ = self.observe(replies)
+            self.assertEqual(names[:limit], [s.name for s in seen.servers])
+            self.assertEqual(
+                {
+                    name: f'it wasn\'t asked, the zone has more than {limit} '
+                    'nameservers'
+                    for name in left
+                },
+                seen.nameserver_errors,
+            )
+
+        # those in the delegation are all asked whatever their number
+        with patch('octodns_dnssec_verify.observe.MAX_NAMESERVERS', 1):
+            seen, _, _, _ = self.observe(
+                {
+                    **TWO_GLUED,
+                    **signed_server(ADDR1, ns=(NS1, NS2, NS3)),
+                    **signed_server(ADDR2),
+                }
+            )
+        self.assertEqual([NS1, NS2], [s.name for s in seen.servers])
+        self.assertEqual([NS3], list(seen.nameserver_errors))
 
     def test_no_ns_records(self):
         # a nameserver that has none of its own

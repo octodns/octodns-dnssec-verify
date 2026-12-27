@@ -64,6 +64,7 @@ DIFFERENT = 'different'
 DS_WITHOUT_DELEGATION = 'ds-without-delegation'
 EXPIRES_SOON = 'expires-soon'
 FAILS_STRONGEST = 'fails-strongest'
+FAMILY_UNREACHABLE = 'family-unreachable'
 FOUND = 'found'
 LEFTOVER = 'leftover'
 LOOKUP_FAILED = 'lookup-failed'
@@ -79,6 +80,7 @@ NOT_CURRENT = 'not-current'
 NOT_DELEGATED = 'not-delegated'
 SAME = 'same'
 SHARED = 'shared'
+SHARED_UNSEEN = 'shared-unseen'
 SOME_CURRENT = 'some-current'
 SOME_DONT_WORK = 'some-dont-work'
 SOME_FAILED = 'some-failed'
@@ -93,14 +95,14 @@ ZONE_SIGNED = 'zone-signed'
 # Why something's in a finding's details, next to the reasons, problems and
 # results in validate and the statuses in observe.
 #: A DS record leads to a key that signs the DNSKEY records, on some server and
-#: on every one that answered with its keys, or that it has none, where no other
-#: DS record does.
+#: on every one that answered with its keys, or that it has none, where no DS
+#: record of the strongest digest type does.
 WORKS = 'works'
 #: The same, but the key doesn't have the SEP flag. The DS record is likely for
 #: a zone signing key.
 NO_SEP = 'no-sep'
 #: A DS record works on some server and isn't known to on another, which may
-#: have no keys at all, where no other DS record is either.
+#: have no keys at all, where none of the strongest digest type is either.
 WORKS_ON_SOME = 'works-on-some'
 #: A DS record has the key tag and algorithm of a served key, but its digest
 #: is of something else.
@@ -120,7 +122,9 @@ SIGNATURE_NOT_CURRENT = 'signature-not-current'
 SHA1_DIGEST = 'sha1-digest'
 #: A nameserver may have addresses that weren't asked, for a failed lookup, the
 #: number of nameservers or having none, see
-#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.nameserver_errors`.
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.nameserver_errors`. In
+#: ``delegation`` it's one of the parent's, see
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.parent_errors`.
 NAMESERVER_ERROR = 'nameserver-error'
 #: A nameserver is in the parent's delegation and no server's NS records.
 ONLY_AT_PARENT = 'only-at-parent'
@@ -157,6 +161,8 @@ _DS_REASONS = (
 # The reasons that leave open whether a DS record works
 _UNDECIDED = {NOT_CHECKED, UNVERIFIABLE, UNKNOWN_DIGEST_TYPE}
 
+_WORKS = {WORKS, NO_SEP}
+
 _SEP_FLAG = 1
 
 
@@ -183,8 +189,9 @@ class DsDetail:
     #: tag, for :data:`KEY_MISMATCH` those with its digest, for others those
     #: that it matches.
     matches: tuple[DsMatch, ...] = ()
-    #: In ``parent-ds-keys``, the servers that neither this DS record nor
-    #: another one is known to work on, and what this one is there.
+    #: In ``parent-ds-keys``, the servers that this DS record isn't known to
+    #: work on and none of the strongest digest type is either, with what this
+    #: one is there. Validators may use just those.
     failing: tuple[ServerDetail, ...] = ()
 
 
@@ -382,7 +389,7 @@ def _ds_on(name, ds, server):
 
 def _ds_detail(ds, found, unserved):
     # found has what it is on each server, unserved the servers that no DS
-    # record is known to work on
+    # record of the strongest digest type is known to work on
     if ds.problem is not None:
         return DsDetail(ds, ds.problem, ds.matches)
     by_reason = {}
@@ -393,7 +400,7 @@ def _ds_detail(ds, found, unserved):
     failing = tuple(
         ServerDetail(server, reason)
         for server, reason, _ in found
-        if server in unserved
+        if server in unserved and reason not in _WORKS
     )
     works = by_reason.get(WORKS, []) + by_reason.get(NO_SEP, [])
     if works and failing:
@@ -413,7 +420,8 @@ def check_parent_ds_keys(facts):
     - :data:`NO_SEP`, none is known not to, some do for a key without the SEP
       flag, whether or not they're known to everywhere
     - :data:`SOME_DONT_WORK`, a problem when that leaves a server without any
-      that does or may, also when none of the others is known to work
+      of the strongest digest type that does or may, some validators only use
+      those. Also when none of the others is known to work.
     - :data:`NONE_WORK`
     - :data:`NONE_USABLE` when validators use none of them
     - :data:`CANT_TELL` when none is known to work and there's no server that
@@ -450,10 +458,13 @@ def check_parent_ds_keys(facts):
     unserved = []
     fails = False
     for server, *per_ds in zip(servers, *found):
-        reasons = {reason for _, reason, _ in per_ds}
-        if not reasons & {WORKS, NO_SEP}:
+        reasons = {
+            reason for ds, (_, reason, _) in zip(usable, per_ds) if ds.strongest
+        }
+        if not reasons & _WORKS:
             unserved.append(server)
-            # validators fail it, unless it didn't answer enough to tell
+            # those that only use these fail it, unless it didn't answer enough
+            # to tell
             fails |= server.signed is not None and not reasons & _UNDECIDED
     by_ds = iter(found)
     details = tuple(
@@ -488,7 +499,9 @@ def check_delegation(facts):
     ``delegation``, whether the parent's delegation and the zone's own NS
     records have the same nameservers: :data:`NOT_DELEGATED`,
     :data:`DS_WITHOUT_DELEGATION`, :data:`LOOKUP_FAILED`, :data:`SHARED` when
-    the parent's servers serve the zone too so the delegation can't be seen,
+    all of the parent's servers serve the zone too so there's no other
+    delegation, :data:`SHARED_UNSEEN` when some do and there may be one, with
+    those that aren't known to, :data:`NAMESERVER_ERROR`,
     :data:`NO_APEX_NS` when no server answered with NS records,
     :data:`MATCHES`, or :data:`MISMATCH` with the nameservers that aren't in
     all of them, :data:`ONLY_AT_PARENT`, :data:`ONLY_IN_ZONE` or
@@ -501,6 +514,12 @@ def check_delegation(facts):
         return Finding('delegation', INFO, NOT_DELEGATED)
     if observation.delegation is None:
         return Finding('delegation', SKIPPED, LOOKUP_FAILED)
+    if observation.delegation_unseen:
+        details = tuple(
+            NameserverDetail(name, NAMESERVER_ERROR)
+            for name in observation.parent_errors
+        )
+        return Finding('delegation', SKIPPED, SHARED_UNSEEN, details)
     if observation.shared:
         return Finding('delegation', INFO, SHARED)
     apex = [
@@ -535,7 +554,11 @@ def check_nameservers_answer(facts):
     every address: :data:`ALL_ANSWERED`, :data:`NONE_ANSWERED`,
     :data:`SOME_FAILED`, :data:`SOME_UNCHECKED` when none failed but a
     nameserver wasn't fully checked at any address,
-    :data:`ADDRESSES_UNCHECKED` when each one was at another address, or
+    :data:`ADDRESSES_UNCHECKED` when each one was at another address,
+    :data:`FAMILY_UNREACHABLE` when that's only for this host having no way to
+    any IPv6 address, or IPv4, see
+    :attr:`~octodns_dnssec_verify.observe.ZoneObservation.unreachable_family`,
+    or
     :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
     their status, and the nameservers that may have others,
     :data:`NAMESERVER_ERROR`.
@@ -568,8 +591,10 @@ def check_nameservers_answer(facts):
         status, code = WARNING, SOME_FAILED
     elif {detail.name for detail in details} - answered:
         status, code = WARNING, SOME_UNCHECKED
-    elif details:
+    elif len(details) > len(observation.set_aside):
         status, code = INFO, ADDRESSES_UNCHECKED
+    elif details:
+        status, code = INFO, FAMILY_UNREACHABLE
     else:
         status, code = PASSED, ALL_ANSWERED
     return Finding('nameservers-answer', status, code, details)
@@ -657,11 +682,12 @@ def check_chain(facts):
     :data:`~octodns_dnssec_verify.validate.VALIDATES`,
     :data:`~octodns_dnssec_verify.validate.FAILS`,
     :data:`FAILS_STRONGEST` when only validators that use the strongest digest
-    type are known to fail it, :data:`NONE_USABLE` when they use none of the DS
+    type are known to fail it, a problem as well as there are such ones, :data:`NONE_USABLE` when they use none of the DS
     records, with those, :data:`CANT_TELL`, also when only validators that use
     any digest type are known to validate it, or :data:`NOT_DELEGATED`. The
     details have the servers that aren't known to validate for both kinds,
-    whatever the code is those that didn't answer too, and why, see
+    whatever the code is those that didn't answer too but for the ones that
+    are :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`, and why, see
     :attr:`~octodns_dnssec_verify.validate.ServerFacts.any_digest` and
     ``strongest_digest``, it's the reason of the worst of the two.
     '''
@@ -684,12 +710,14 @@ def check_chain(facts):
             if server.any_digest.outcome == FAILS
             else server.strongest_digest
         )
-        if chain.outcome != VALIDATES:
+        if chain.outcome != VALIDATES and not any(
+            server is s for s in facts.set_aside
+        ):
             details.append(ServerDetail(server, chain.reason))
     if facts.any_digest == FAILS:
         status, code = PROBLEM, FAILS
     elif facts.strongest_digest == FAILS:
-        status, code = WARNING, FAILS_STRONGEST
+        status, code = PROBLEM, FAILS_STRONGEST
     elif UNKNOWN in (facts.any_digest, facts.strongest_digest):
         status, code = SKIPPED, CANT_TELL
     else:

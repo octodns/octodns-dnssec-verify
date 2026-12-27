@@ -21,7 +21,7 @@ from .checks import (
     ServerDetail,
     SignatureDetail,
 )
-from .observe import UNCHECKED, UNREACHABLE
+from .observe import UNCHECKED
 from .verdict import INCOMPLETE, KEYS_NOT_SHARED
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
@@ -185,11 +185,12 @@ class _Writer:
     def __init__(self, observation):
         self._terms = {}
         by_family = _grouped((_family(s), s) for s in observation.servers)
-        #: The ones that none of the nameservers' addresses can be reached in.
+        #: The ones that this host has no way to any of the nameservers'
+        #: addresses in.
         self.unreachable = [
             family
             for family, servers in by_family
-            if all(server.status == UNREACHABLE for server in servers)
+            if all(server.no_route for server in servers)
         ]
 
     @property
@@ -306,7 +307,7 @@ def _server_details(writer, finding, details):
         yield writer.on_servers(_lookup(reasons, reason), servers)
 
 
-def _nameserver_details(writer, details, observation):
+def _nameserver_details(writer, finding, details, observation):
     at_addresses = []
     for detail in details:
         if detail.reason in (NOT_ON_ALL, ONLY_AT_PARENT, ONLY_IN_ZONE):
@@ -314,6 +315,12 @@ def _nameserver_details(writer, details, observation):
                 texts.NAMESERVER_REASONS[detail.reason],
                 name=_untrusted(detail.name),
                 servers=detail.listed_by and writer.servers(detail.listed_by),
+            )
+        elif finding.check == 'delegation':
+            yield writer.write(
+                texts.PARENT_NAMESERVER,
+                name=_untrusted(detail.name),
+                error=_error(observation.parent_errors[detail.name]),
             )
         elif detail.server is None:
             yield writer.write(
@@ -394,14 +401,16 @@ def _details(writer, finding, facts):
     elif kind is ServerDetail:
         yield from _server_details(writer, finding, finding.details)
     elif kind is NameserverDetail:
-        yield from _nameserver_details(writer, finding.details, observation)
+        yield from _nameserver_details(
+            writer, finding, finding.details, observation
+        )
     elif kind is KeyDetail:
         yield from _key_details(writer, finding.details)
     elif kind is SignatureDetail:
         yield from _signature_details(writer, finding.details)
     if finding.check == 'nameservers-answer':
         for family in writer.unreachable:
-            yield writer.write(texts.FAMILY_UNREACHABLE, family=family)
+            yield writer.write(texts.NO_ROUTE_TO_FAMILY, family=family)
         if observation.budget_exhausted and not _none_asked(observation):
             yield writer.write(texts.TIME_RAN_OUT)
 

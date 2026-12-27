@@ -237,6 +237,7 @@ class TestObserve(ObserveTestCase):
                     NS1,
                     ADDR1_6,
                     UNREACHABLE,
+                    no_route=True,
                     error='can\'t be reached from here: [Errno 101] Network '
                     'is unreachable',
                 ),
@@ -672,6 +673,144 @@ class TestObserve(ObserveTestCase):
         self.assertTrue(seen.shared)
         self.assertEqual([ns], seen.delegation.nameservers)
         self.assert_statuses([(ns, TLD, OK)], seen)
+        # it's the parent's only one
+        self.assertEqual([ns], seen.delegation.parent_nameservers)
+        self.assertEqual({}, seen.parent_errors)
+        self.assertFalse(seen.delegation_unseen)
+
+        # by hand, without knowing the parent's
+        for shared in (True, False):
+            seen = ZoneObservation(
+                ZONE, delegation=Delegation(ns, [NS1], {}, shared)
+            )
+            self.assertEqual(shared, seen.delegation_unseen)
+
+    def shared(self, own, resolve, replies):
+        # the first of the parent's three servers has the zone, with own as its
+        # nameservers
+        answers = {
+            ('tests.', 'NS'): ['ns.tests.', 'nsb.tests.', 'nsc.tests.'],
+            ('ns.tests.', 'A'): [TLD],
+            **resolve,
+        }
+        replies = {
+            (TLD, ZONE, 'NS'): {
+                'aa': True,
+                'answer': [rrset(ZONE, 'NS', *(str(n) for n in own))],
+            },
+            **signed_server(TLD, ns=own),
+            **replies,
+        }
+        # dnspython shuffles the records, the first server is to be asked first
+        with patch('random.shuffle'):
+            return self.observe(replies, 'resolver', answers)
+
+    def test_shared_parent_servers(self):
+        ns, nsb, nsc = (
+            dns.name.from_text(f'{n}.tests.') for n in ('ns', 'nsb', 'nsc')
+        )
+        both = {
+            ('nsb.tests.', 'A'): ['10.8.0.2'],
+            ('nsc.tests.', 'A'): ['10.8.0.3'],
+        }
+        serves = {
+            **signed_server('10.8.0.2', ns=(ns,)),
+            **signed_server('10.8.0.3', ns=(ns,)),
+        }
+        # all of them serve it, they count like its own
+        seen, _, _, _ = self.shared((ns,), both, replies=serves)
+        self.assert_statuses(
+            [(ns, TLD, OK), (nsb, '10.8.0.2', OK), (nsc, '10.8.0.3', OK)], seen
+        )
+        self.assertEqual(
+            [(True, False), (False, True), (False, True)],
+            [(s.in_parent, s.of_parent) for s in seen.servers],
+        )
+        self.assertEqual({}, seen.parent_errors)
+        self.assertFalse(seen.delegation_unseen)
+
+        # one that serves it at one address and may have others
+        seen, _, _, _ = self.shared(
+            (ns,),
+            {**both, ('nsc.tests.', 'AAAA'): dns.exception.Timeout()},
+            replies=serves,
+        )
+        self.assertFalse(seen.delegation_unseen)
+        self.assertEqual([nsc], list(seen.nameserver_errors))
+
+        # one refers to the delegation, the other has no addresses
+        refers = {
+            **signed_server('10.8.0.2', ns=(ns,)),
+            ('10.8.0.2', ZONE, 'SOA'): dns_referral(ZONE, ['old.tests.'], {}),
+        }
+        one = {('nsb.tests.', 'A'): ['10.8.0.2']}
+        seen, _, _, _ = self.shared((ns,), one, replies=refers)
+        self.assert_statuses([(ns, TLD, OK)], seen)
+        self.assertEqual([nsb, nsc], list(seen.parent_errors))
+        self.assertIn('doesn\'t serve the zone', seen.parent_errors[nsb])
+        self.assertEqual('it has no addresses', seen.parent_errors[nsc])
+        self.assertEqual({}, seen.nameserver_errors)
+        self.assertTrue(seen.delegation_unseen)
+
+        # there are too many
+        with patch('octodns_dnssec_verify.observe.MAX_NAMESERVERS', 2):
+            seen, _, _, _ = self.shared((ns,), both, replies=serves)
+        self.assert_statuses([(ns, TLD, OK), (nsb, '10.8.0.2', OK)], seen)
+        self.assertEqual(
+            {nsc: 'it wasn\'t asked, the zone has more than 2 nameservers'},
+            seen.parent_errors,
+        )
+        self.assertTrue(seen.delegation_unseen)
+
+    def test_shared_listed_later(self):
+        # one of the parent's servers that doesn't serve the zone is in the NS
+        # records of another one that does, so it's supposed to. It's not asked
+        # twice.
+        ns, nsb, nsc = (
+            dns.name.from_text(f'{n}.tests.') for n in ('ns', 'nsb', 'nsc')
+        )
+        seen, servers, _, _ = self.shared(
+            (ns,),
+            {
+                ('nsb.tests.', 'A'): ['10.8.0.2'],
+                ('nsc.tests.', 'A'): ['10.8.0.3'],
+            },
+            replies={
+                ('10.8.0.2', ZONE, 'SOA'): {'rcode': dns.rcode.REFUSED},
+                **signed_server('10.8.0.3', ns=(ns, nsb)),
+            },
+        )
+        self.assert_statuses(
+            [(ns, TLD, OK), (nsc, '10.8.0.3', OK), (nsb, '10.8.0.2', LAME)],
+            seen,
+        )
+        self.assertEqual([nsb], list(seen.parent_errors))
+        self.assertTrue(seen.delegation_unseen)
+        # it may also have been asked for the delegation
+        asked = [(a, r) for _, a, _, r in servers.asked]
+        self.assertEqual(1, asked.count(('10.8.0.2', 'SOA')))
+
+    def test_no_route(self):
+        # only what says that there's no way to the address counts
+        for error, expected in (
+            (OSError(101, 'Network is unreachable'), True),
+            (OSError(99, 'Cannot assign requested address'), True),
+            (OSError(113, 'No route to host'), True),
+            (OSError(111, 'Connection refused'), False),
+            (OSError('nope'), False),
+            (dns.exception.Timeout(), False),
+        ):
+            seen, _, _, _ = self.observe(
+                {
+                    **delegated({NS1: [ADDR1, ADDR1_6]}),
+                    **signed_server(ADDR1, ns=(NS1,)),
+                    (ADDR1_6, ZONE, 'SOA'): error,
+                }
+            )
+            self.assertEqual(expected, seen.servers[1].no_route, error)
+            self.assertEqual(
+                'IPv6' if expected else None, seen.unreachable_family
+            )
 
     def test_delegation_failures(self):
         # nothing answers
@@ -887,6 +1026,54 @@ class TestBudget(ObserveTestCase):
             self.assertEqual(status, seen.servers[0].status)
             self.assertEqual(f'SOA query: {error}', seen.servers[0].error)
             self.assertEqual(exhausted, seen.budget_exhausted)
+
+
+class TestUnreachableFamily(TestCase):
+    def seen(self, *servers):
+        return ZoneObservation(
+            ZONE,
+            servers=tuple(
+                ServerObservation(
+                    name, address, status, no_route=status == UNREACHABLE
+                )
+                for name, address, status in servers
+            ),
+        )
+
+    def test_set_aside(self):
+        ok = (NS1, ADDR1, OK), (NS2, ADDR2, OK)
+        away1, away2 = (
+            (NS1, 'fd00::1', UNREACHABLE),
+            (NS2, 'fd00::2', UNREACHABLE),
+        )
+        for servers, family, aside in (
+            (ok, None, []),
+            ((*ok, away1, away2), 'IPv6', ['fd00::1', 'fd00::2']),
+            # the second nameserver has no other address, or it didn't answer
+            ((ok[0], away1, away2), 'IPv6', ['fd00::1']),
+            (
+                (ok[0], (NS2, ADDR2, NO_ANSWER), away1, away2),
+                'IPv6',
+                ['fd00::1'],
+            ),
+            # some of that kind can be reached, whether or not they answer
+            ((*ok, away1, (NS2, 'fd00::2', OK)), None, []),
+            ((*ok, away1, (NS2, 'fd00::2', NO_ANSWER)), None, []),
+            # or it isn't known
+            ((*ok, away1, (NS2, 'fd00::2', UNCHECKED)), None, []),
+            # nothing else answered
+            ((away1, away2), None, []),
+            (((NS1, ADDR1, NO_ANSWER), away1), None, []),
+            # the other way around
+            (
+                ((NS1, ADDR1, UNREACHABLE), (NS1, 'fd00::1', OK)),
+                'IPv4',
+                [ADDR1],
+            ),
+        ):
+            seen = self.seen(*servers)
+            self.assertEqual(family, seen.unreachable_family, servers)
+            self.assertEqual(aside, [s.address for s in seen.set_aside])
 
 
 class TestTypes(ObserveTestCase):

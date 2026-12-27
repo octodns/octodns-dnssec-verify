@@ -12,6 +12,7 @@ import dns.flags
 import dns.message
 import dns.name
 import dns.rcode
+import dns.rdata
 import dns.rdatatype
 import dns.resolver
 import dns.rrset
@@ -267,15 +268,37 @@ def make_dnskey(private_key, algorithm=13, flags=257):
         )
 
 
-def make_key(algorithm=13, flags=257):
-    '''
-    A new key pair, the private key and its DNSKEY rdata.
-    '''
+def _new_key(algorithm, flags):
     if algorithm in _NEW_PRIVATE_KEY:
         private = _NEW_PRIVATE_KEY[algorithm]()
     else:
         private = rsa.generate_private_key(public_exponent=65537, key_size=1024)
     return private, make_dnskey(private, algorithm, flags)
+
+
+# Tests mostly rely on key tags telling keys apart, and they needn't. With
+# random keys that would fail once in a while.
+_USED_KEY_TAGS = {
+    1234,
+    12345,
+    *(
+        dns.dnssec.key_id(dns.rdata.from_text('IN', 'DNSKEY', text))
+        for text in (KSK_TEXT, ZSK_TEXT)
+    ),
+}
+
+
+def make_key(algorithm=13, flags=257):
+    '''
+    A new key pair, the private key and its DNSKEY rdata, with a key tag that
+    no other one from here nor a fixed one has.
+    '''
+    while True:
+        new = _new_key(algorithm, flags)
+        tag = dns.dnssec.key_id(new[1])
+        if tag not in _USED_KEY_TAGS:
+            _USED_KEY_TAGS.add(tag)
+            return new
 
 
 def colliding_keys():
@@ -285,7 +308,7 @@ def colliding_keys():
     '''
     seen = {}
     while True:
-        new = make_key()
+        new = _new_key(13, 257)
         tag = dns.dnssec.key_id(new[1])
         if tag in seen:
             return seen[tag], new

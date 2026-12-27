@@ -35,6 +35,7 @@ from observations import (
     NS1,
     NS2,
     WRONG_SHA256,
+    WRONG_SHA384,
     ZONE,
     ZSK_DS,
     answer,
@@ -86,7 +87,9 @@ def ns2(**kwargs):
 
 
 def no_route(name, address):
-    return failed(UNREACHABLE, name=name, address=address, error=NO_ROUTE)
+    return failed(
+        UNREACHABLE, name=name, address=address, no_route=True, error=NO_ROUTE
+    )
 
 
 def not_delegated(exists):
@@ -151,6 +154,12 @@ class TestGolden(TestCase):
         self.assert_golden(
             'broken-wrong-ds',
             look_up(ns1(), ns2(), parent_ds=(WRONG_SHA256, OTHER_DS)),
+        )
+
+    def test_broken_strongest(self):
+        self.assert_golden(
+            'broken-strongest',
+            look_up(ns1(), ns2(), parent_ds=(KSK_DS, WRONG_SHA384)),
         )
 
     def test_pending_go(self):
@@ -343,46 +352,36 @@ class TestVocabulary(TestCase):
         }
         self.assertEqual(statuses, set(texts.STATUSES))
         self.assertEqual(statuses, {status for status, _ in texts.VERDICTS})
-        coverage = constants(verdict, '_coverage_reasons')
+        coverage = constants(verdict, '_coverage_reasons', '_keys_not_shared')
+        coverage.remove(validate.VALID)
         # the reasons of each status that can have more than one, chain has the
         # ones that don't fail it
         reasons = {
             verdict.UNVERIFIED: constants(verdict, '_unknown_reasons')
-            | {verdict.STRONGEST_FAILS}
+            | coverage
+            | {validate.FORBIDDEN_ALGORITHM}
             | constants(validate, '_server_chain')
             & {
                 validate.CHECK_LIMIT,
                 validate.DS_DIGEST_TYPE,
                 validate.SIGNATURE_UNVERIFIABLE,
             },
-            verdict.SECURE: coverage
-            | {verdict.STRONGEST_FAILS, verdict.UNUSABLE_DS},
             verdict.PENDING: coverage
             | set(verdict._DS_NEEDS)
-            | {verdict.ALGORITHM_NOT_SIGNED, verdict.CHECK_LIMIT},
+            | constants(verdict, '_no_ds_works', '_pending_reasons')
+            - {validate.VALID},
         }
         self.assertLessEqual(
-            constants(verdict, '_secure_reasons')
-            - {
-                validate.FAILS,
-                validate.FORBIDDEN_ALGORITHM,
-                validate.UNSUPPORTED_ALGORITHM,
-            },
-            reasons[verdict.SECURE],
-        )
-        self.assertLessEqual(
-            constants(verdict, '_pending_reasons') - {validate.VALID},
-            reasons[verdict.PENDING],
+            constants(verdict, '_unverified_reasons') - {validate.UNKNOWN},
+            reasons[verdict.UNVERIFIED],
         )
         for status, found in reasons.items():
             for reason in found:
-                # this one always comes first where it can be
-                if reason != verdict.STRONGEST_FAILS:
-                    self.assertIn(reason, texts.VERDICT_REASONS)
+                self.assertIn(reason, texts.VERDICT_REASONS)
                 if status != verdict.PENDING:
                     self.assertIn((status, reason), texts.VERDICTS)
         single = constants(verdict, '_status') - statuses
-        single -= {validate.FAILS, validate.UNKNOWN, validate.VALIDATES}
+        single -= {validate.FAILS, validate.UNSUPPORTED_ALGORITHM}
         self.assertEqual(
             {(None, reason) for reason in single},
             {
@@ -708,6 +707,13 @@ class TestExplain(TestCase):
             (line.format('IPv6', 'IPv6'),),
             finding(found, 'nameservers-answer').details,
         )
+        # that's the only time, they aren't in the way
+        self.assertEqual(
+            1, '\n'.join(lines(explain(found))).count('IPv6 addresses')
+        )
+        self.assertTrue(found.first_ds.go)
+        # one of them has no other address, that's still said once
+        found = look_up(ns1(), *v6, parent_ds=(), candidates=(KSK_DS,))
         first = explain(found).first_ds
         self.assertEqual(
             1, len([d for d in first.details if 'IPv6 addresses' in d])
@@ -726,6 +732,11 @@ class TestExplain(TestCase):
             ),
             found.details,
         )
+        # something else than having no way to them says nothing about this
+        # computer
+        refused = [replace(s, no_route=False) for s in v6]
+        found = finding(look_up(ns1(), ns2(), *refused), 'nameservers-answer')
+        self.assertIn('2001:db8::1', found.details[0])
         # neither of them
         v4 = no_route(NS1, ADDR1)
         found = finding(look_up(v4, *v6), 'nameservers-answer')
@@ -817,9 +828,28 @@ class TestExplain(TestCase):
         self.assertEqual(('incomplete', 'shared-delegation'), found.reasons)
         self.assertIn('not every nameserver could be checked', found.summary)
         (line,) = found.details
-        self.assertIn('couldn\'t be seen', line)
+        self.assertIn('may list different nameservers', line)
         found = explain(look_up(ns1(), parent_ds=(), **shared)).verdict
         self.assertEqual(1, len(found.details))
+
+    def test_shared_delegation(self):
+        delegation = Delegation(PARENT, [NS1], {}, True, [NS1, NS3])
+        found = finding(look_up(ns1(), delegation=delegation), 'delegation')
+        self.assertIn('no separate delegation', found.summary)
+        self.assertEqual((), found.details)
+        found = finding(
+            look_up(
+                ns1(), delegation=delegation, parent_errors={NS3: 'no\nway.'}
+            ),
+            'delegation',
+        )
+        self.assertEqual(
+            (
+                'Nameserver ns3.signed.tests. of the parent zone isn\'t known '
+                'to serve the zone (no\\010way).',
+            ),
+            found.details,
+        )
 
     def test_keys_not_shared(self):
         ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)

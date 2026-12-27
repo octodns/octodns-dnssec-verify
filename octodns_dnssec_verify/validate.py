@@ -295,6 +295,18 @@ class ZoneFacts:
         return tuple(s for s in self.servers if s.signed is None)
 
     @property
+    def set_aside(self):
+        '''
+        The servers in
+        :attr:`~octodns_dnssec_verify.observe.ZoneObservation.set_aside`, all
+        of them are in :attr:`unchecked` too.
+        '''
+        aside = self.observation.set_aside
+        return tuple(
+            s for s in self.servers if any(s.observation is a for a in aside)
+        )
+
+    @property
     def complete(self):
         '''
         Whether the outcomes cover every address of every nameserver. Not when
@@ -302,11 +314,18 @@ class ZoneFacts:
         ran out, or none are known. Nor when a server didn't answer with its NS
         records, whether the parent delegates to it or not: resolvers use the
         nameservers in those too, and there may be ones that weren't seen.
+
+        Addresses that this host has no way to don't count when their
+        nameserver answered at another one, see :attr:`set_aside`.
         '''
+        aside = self.set_aside
         return bool(
             self.servers
-            and not self.unchecked
-            and all(s.observation.ns is not None for s in self.servers)
+            and all(
+                s.signed is not None and s.observation.ns is not None
+                for s in self.servers
+                if not any(s is a for a in aside)
+            )
             and not self.observation.nameserver_errors
             and not self.observation.budget_exhausted
         )
@@ -408,6 +427,26 @@ def _signatures(answer, keys, now):
             )
         )
     return tuple(ret)
+
+
+def soa_signatures(server, keys, now):
+    '''
+    Check the signatures over a server's SOA record with other keys than the
+    ones it serves, the way that :func:`validate` does with those and within
+    the same limits. Resolvers keep a zone's DNSKEY records and use them for
+    whatever its other servers answer.
+
+    :param server: The server.
+    :type server: ServerFacts
+    :param keys: The keys, e.g. the ones that another server serves.
+    :type keys: collection of Key
+    :param now: The time to judge the signatures at, seconds since the epoch.
+    :type now: int or float
+
+    :return: What :attr:`ServerFacts.soa_signatures` would be with them.
+    :rtype: tuple[Signature, ...]
+    '''
+    return _signatures(server.observation.soa, keys, now)
 
 
 def _signed(server):

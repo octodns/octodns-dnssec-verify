@@ -70,6 +70,7 @@ from octodns_dnssec_verify.checks import (
     EXPIRED,
     EXPIRES_SOON,
     FAILS_STRONGEST,
+    FAMILY_UNREACHABLE,
     FOUND,
     INFO,
     KEY_DOESNT_SIGN,
@@ -101,6 +102,7 @@ from octodns_dnssec_verify.checks import (
     SAME,
     SHA1_DIGEST,
     SHARED,
+    SHARED_UNSEEN,
     SIGNATURE_INVALID,
     SIGNATURE_NOT_CURRENT,
     SKIPPED,
@@ -320,7 +322,7 @@ class TestAll(ChecksTestCase):
 
     def test_problem_means_it_fails(self):
         # over what servers can do and DS sets, there's a problem exactly when
-        # validators that use any digest type fail a server that answered
+        # validators fail a server that answered
         a, b, z = make_key(), make_key(), make_key(flags=256)
         k5, z5 = make_key(5), make_key(5, flags=256)
         servers = [
@@ -354,7 +356,11 @@ class TestAll(ChecksTestCase):
         ):
             found, facts = self.run_checks(*pair, parent_ds=parent_ds)
             problem = {i for i, f in found.items() if f.status == PROBLEM}
-            self.assertEqual(facts.any_digest == FAILS, bool(problem), problem)
+            self.assertEqual(
+                FAILS in (facts.any_digest, facts.strongest_digest),
+                bool(problem),
+                problem,
+            )
             problems += bool(problem)
         self.assertGreater(problems, 100)
 
@@ -640,6 +646,25 @@ class TestParentDsKeys(ChecksTestCase):
             [SUPERSEDED_DIGEST_TYPE, WORKS, NO_MATCHING_KEY],
         )
 
+    def test_strongest_works_somewhere(self):
+        # each server needs another one, validators that only use the
+        # strongest digest type have none for the second server
+        a, b, zsk = make_key(), make_key(), make_key(flags=256)
+        first = signed_server((a, zsk), (a,), (zsk,))
+        second = signed_server((b, zsk), (b,), (zsk,), name=NS2)
+        parent_ds = (ds_for(ZONE, a, 4), ds_for(ZONE, b))
+        found, facts = self.run_checks(first, second, parent_ds=parent_ds)
+        self.assertEqual(VALIDATES, facts.any_digest)
+        check = found['parent-ds-keys']
+        self.assert_finding(
+            PROBLEM, SOME_DONT_WORK, check, [WORKS_ON_SOME, WORKS]
+        )
+        self.assertEqual(
+            [[(facts.servers[1], NO_MATCHING_KEY)], []],
+            [[(f.server, f.reason) for f in d.failing] for d in check.details],
+        )
+        self.assert_finding(PROBLEM, FAILS_STRONGEST, found['chain'])
+
     def test_works_somewhere(self):
         # mid rollover, each server needs another one and neither's wrong
         a, b, zsk = make_key(), make_key(), make_key(flags=256)
@@ -685,10 +710,22 @@ class TestDelegation(ChecksTestCase):
         self.assert_finding(PASSED, MATCHES, found['delegation'])
 
     def test_shared(self):
+        # all of the parent's servers serve the zone too
+        delegation = Delegation(PARENT, [NS1, NS2], {}, True, [NS1])
+        found, _ = self.run_checks(delegation=delegation)
+        self.assert_finding(INFO, SHARED, found['delegation'])
+        # one isn't known to
+        found, _ = self.run_checks(
+            delegation=delegation, parent_errors={NS3: 'nope'}
+        )
+        check = found['delegation']
+        self.assert_finding(SKIPPED, SHARED_UNSEEN, check, [NAMESERVER_ERROR])
+        self.assertEqual(NS3, check.details[0].name)
+        # it isn't known what they are
         found, _ = self.run_checks(
             delegation=Delegation(PARENT, [NS1, NS2], {}, True)
         )
-        self.assert_finding(INFO, SHARED, found['delegation'])
+        self.assert_finding(SKIPPED, SHARED_UNSEEN, found['delegation'])
 
     def test_no_apex_ns(self):
         found, _ = self.run_checks(good(ns=Answer()), ns2(ns=None))
@@ -800,6 +837,46 @@ class TestNameservers(ChecksTestCase):
             check = self.answer(good(), failed(status, name=NS2))
             self.assert_finding(WARNING, SOME_UNCHECKED, check, [status])
 
+    def test_family_unreachable(self):
+        def away(name, address):
+            return failed(
+                UNREACHABLE, name=name, address=address, no_route=True
+            )
+
+        first, second = away(NS1, 'fd00::1'), away(NS2, 'fd00::2')
+        found, facts = self.run_checks(good(), ns2(), first, second)
+        self.assert_finding(
+            INFO,
+            FAMILY_UNREACHABLE,
+            found['nameservers-answer'],
+            [UNREACHABLE] * 2,
+        )
+        self.assertEqual(facts.unchecked, facts.set_aside)
+        self.assertTrue(facts.complete)
+        # there's nothing more to say about them
+        self.assert_finding(PASSED, VALIDATES, found['chain'], [])
+
+        # the second one has no other address
+        found, facts = self.run_checks(good(), first, second)
+        self.assert_finding(
+            WARNING,
+            SOME_UNCHECKED,
+            found['nameservers-answer'],
+            [UNREACHABLE] * 2,
+        )
+        self.assertFalse(facts.complete)
+        self.assert_finding(PASSED, VALIDATES, found['chain'], [NOT_ANSWERED])
+
+        # another one's address wasn't checked for something else
+        other = failed(UNCHECKED, address='10.3.0.9')
+        check = self.answer(good(), ns2(), first, second, other)
+        self.assert_finding(
+            INFO,
+            ADDRESSES_UNCHECKED,
+            check,
+            [UNREACHABLE, UNREACHABLE, UNCHECKED],
+        )
+
     def test_signed(self):
         # each way not to be
         servers = [
@@ -871,7 +948,7 @@ class TestChain(ChecksTestCase):
     def test_strongest(self):
         found, _ = self.run_checks(good(), parent_ds=(KSK_DS, WRONG_SHA384))
         self.assert_finding(
-            WARNING, FAILS_STRONGEST, found['chain'], [NO_MATCHING_KEY]
+            PROBLEM, FAILS_STRONGEST, found['chain'], [NO_MATCHING_KEY]
         )
         a, b, zsk = make_key(), make_key(), make_key(flags=256)
         found, _ = self.run_checks(
@@ -879,7 +956,7 @@ class TestChain(ChecksTestCase):
             parent_ds=(ds_for(ZONE, a), ds_for(ZONE, b, 4)),
         )
         self.assert_finding(
-            WARNING, FAILS_STRONGEST, found['chain'], [DNSKEY_SIGNATURE]
+            PROBLEM, FAILS_STRONGEST, found['chain'], [DNSKEY_SIGNATURE]
         )
         # the signature that there is does check out
         self.assert_finding(PASSED, VALID, found['dnskey-signature'])

@@ -589,11 +589,13 @@ class TestSignatures(ValidateTestCase):
 
 class TestLimits(ValidateTestCase):
     def setUp(self):
-        # always the same key, the order that it and others are tried in
-        # depends on it
-        private = ec.derive_private_key(50387, ec.SECP256R1())
-        self.ksk = (private, make_dnskey(private))
-        self.zsk = make_key(flags=256)
+        # always the same keys, the order that they and others are tried in
+        # depends on them
+        def key(secret, flags):
+            private = ec.derive_private_key(secret, ec.SECP256R1())
+            return private, make_dnskey(private, flags=flags)
+
+        self.ksk, self.zsk = key(50387, 257), key(50389, 256)
         self.ds = [ds_for(ZONE, self.ksk)]
         observed = signed_server((self.ksk, self.zsk), (self.ksk,), (self.zsk,))
         self.good = observed.soa.rrsig[0].to_text()

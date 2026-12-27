@@ -79,8 +79,12 @@ def _title(result):
     return result.explanation.verdict.title
 
 
+def _heading(result):
+    return f'{escaped(result.zone) or texts.NAMELESS} {_title(result)}'
+
+
 def _zone_lines(result, problems_only):
-    yield f'{escaped(result.zone)} {_title(result)}'
+    yield _heading(result)
     explanation = result.explanation
     if explanation is None:
         yield f'  {escaped(result.error)}'
@@ -139,7 +143,7 @@ def text(results, brief=False, problems_only=False):
         if not _shown(result, problems_only):
             continue
         if brief:
-            yield _text([f'{escaped(result.zone)} {_title(result)}'])
+            yield _text([_heading(result)])
             continue
         yield _text([*_zone_lines(result, problems_only), ''])
         parts += _parts(result, brief, problems_only)

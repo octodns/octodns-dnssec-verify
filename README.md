@@ -73,7 +73,7 @@ If the only DS record that resolvers can use for your zone doesn't match what yo
 These steps are for a zone whose parent zone has no DS record yet:
 
 1. Turn on signing at your DNS provider. The zone keeps working as before, because resolvers don't check signatures without a DS record.
-1. Run `octodns-dnssec-verify` for the zone until it shows `First DS: go`. Until then, it lists what's in the way. This needs a DNS provider that reports the zone's keys to octoDNS. With one that doesn't, the zone stays at `Not protected yet` without a `First DS` section, and the output says so. Some zones never get a go, such as ones on the same nameservers as their parent zone and ones that several DNS providers sign. See [Limits](#limits).
+1. Run `octodns-dnssec-verify` for the zone until it shows `First DS: go`. Until then, it lists what's in the way. This needs a DNS provider that reports the zone's keys to octoDNS. If octoDNS gets no DS record from the provider and knows of nothing at the provider that's in the way, the zone stays at `Not protected yet` without a `First DS` section, and the output says so. If it knows of something, such as that the provider is still changing how it signs the zone, the output has `First DS: no go` with the reason. Some zones never get a go, such as ones on the same nameservers as their parent zone and ones that several DNS providers sign. See [Limits](#limits).
 1. Publish the DS record that it lists at your registrar.
 1. Run the command again until the zone's status is `Secure`. It can take a while for the parent zone to have the record.
 

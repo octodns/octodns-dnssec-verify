@@ -543,9 +543,8 @@ class TestZones(CommandTestCase):
                 status, out, _ = self.run_main(
                     '--output-format', 'json', config=config
                 )
-                # once for all zones and once more to find the ones that are
-                # wrong, not again for each zone
-                self.assertEqual(['lister', 'lister'], asked)
+                # once, whatever it has later on
+                self.assertEqual(['lister'], asked)
         self.assertEqual(1, status)
         found = loads(out)['zones']
         self.assertEqual(
@@ -572,6 +571,33 @@ class TestZones(CommandTestCase):
             self.assertIn(expected, errors.pop(zone))
         self.assertEqual({}, errors)
         self.assertEqual(16, len(found))
+
+    def test_nameless(self):
+        # core can't look up any zone when there's one, wherever it's from
+        zone = {
+            'sources': ['lister'],
+            'targets': ['signer'],
+            'dnssec': {'enabled': True},
+        }
+        changes = {
+            'providers': {
+                'signer': {'class': 'signers.DnssecProvider'},
+                'lister': {'class': 'signers.ListProvider', 'zones': ['']},
+            }
+        }
+        for name, error in (
+            ('', 'The config has a zone without a name'),
+            ('*', 'The source lister lists a zone without a name'),
+        ):
+            changes['zones'] = {name: zone, 'example.net.': zone}
+            with self.config(changes) as config:
+                for args, all in (((), True), (('example.net.',), False)):
+                    status, out, _ = self.run_main(*args, config=config)
+                    self.assertEqual(1, status)
+                    self.assertIn('example.net. Broken\n', out)
+                    self.assertEqual(
+                        all, f'"" Not checked\n  {error}\n' in out, out
+                    )
 
     def test_wrong_dynamic_zone(self):
         # when one fails another one doesn't get its zones: that has other

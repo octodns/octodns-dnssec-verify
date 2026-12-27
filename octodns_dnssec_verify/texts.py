@@ -1245,8 +1245,8 @@ PROVIDER_BLOCKERS = {
     SIGNING_UNKNOWN: 'It isn\'t known whether your DNS provider {provider} is '
     'ready for a [[ds]], because it doesn\'t tell whether it signs the zone.',
     SEVERAL_SIGNERS: 'More than one DNS provider can sign the zone '
-    '({provider}). octoDNS doesn\'t give a [[ds]] for that, because the '
-    'providers\' keys aren\'t coordinated.',
+    '({provider}). octoDNS doesn\'t coordinate keys between providers, so it '
+    'gives no [[ds]] for that.',
     WITHDRAWING: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it '
     'has asked the [[parent]] to withdraw the zone\'s [[dss]].',
 }
@@ -1267,6 +1267,12 @@ SOURCE_NOT_FOUND = (
     'that a dynamic zone stands for, {dynamic} or a later one, and {dynamic} '
     'couldn\'t be expanded: {error}'
 )
+#: What went wrong for a zone whose name can't be one.
+CONFIG_NAMELESS = 'The config has a zone without a name'
+LISTED_NAMELESS = 'The source {source} lists a zone without a name'
+LISTED_INVALID = 'The source {source} lists "{name}", that\'s no name of a zone'
+#: What's shown in place of the name of one without any.
+NAMELESS = '""'
 #: What went wrong for a dynamic zone after one like that.
 NOT_EXPANDED = (
     'Not expanded, because the dynamic zone {dynamic} comes before it and '

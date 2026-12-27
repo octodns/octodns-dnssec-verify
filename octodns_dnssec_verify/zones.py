@@ -5,6 +5,7 @@
 # "core private:".
 #
 
+from contextlib import contextmanager
 from copy import deepcopy
 from logging import getLogger
 from types import SimpleNamespace
@@ -17,39 +18,76 @@ from . import texts
 log = getLogger('DnssecVerify')
 
 
+def _once(list_zones):
+    # It's asked when it's first needed, and what it said then is what it says.
+    found = []
+
+    def ret():
+        if not found:
+            try:
+                found.append((list(list_zones()), None))
+            except Exception as e:
+                found.append((None, e))
+        ((names, error),) = found
+        if error is not None:
+            raise error
+        return names
+
+    return ret
+
+
+@contextmanager
+def _listed_once(manager):
+    # What a source has can change any time. Within a run every lookup has to
+    # see the same zones, or one that was there at first is left out without a
+    # word. Core asks the provider each time, so that has to remember it.
+    replaced = []
+    try:
+        for provider in manager.providers.values():
+            if hasattr(provider, 'list_zones'):
+                replaced.append((provider, vars(provider).get('list_zones')))
+                provider.list_zones = _once(provider.list_zones)
+        yield
+    finally:
+        for provider, own in replaced:
+            if own is None:
+                del provider.list_zones
+            else:
+                provider.list_zones = own
+
+
 class _Listed(object):
-    # A source that's only asked once which zones it has, whatever number of
-    # dynamic zones it's for. Names that can't be a zone's are kept apart.
+    # A source without the names that can't be a zone's, core would fail for
+    # all of its zones. Those are kept apart.
 
     def __init__(self, source):
         self.id = source.id
-        self.invalid = {}
+        self.invalid = []
         self._source = source
-        self._error = self._names = None
         if hasattr(source, 'list_zones'):
             # core looks for it
             self.list_zones = self._list_zones
 
     def _list_zones(self):
-        if self._error is None and self._names is None:
-            try:
-                self._names = self._valid(self._source.list_zones())
-            except Exception as e:
-                self._error = e
-        if self._error is not None:
-            raise self._error
-        return self._names
-
-    def _valid(self, names):
         ret = []
-        for name in names:
+        for name in self._source.list_zones():
             try:
-                idna_encode(name)
-            except IdnaError as e:
-                self.invalid[name] = e
+                self._check(name)
+            except (IdnaError, ManagerException) as e:
+                self.invalid.append((str(name), e))
             else:
                 ret.append(name)
         return ret
+
+    def _check(self, name):
+        if name == '':
+            raise ManagerException(texts.LISTED_NAMELESS.format(source=self.id))
+        # core would take one with a * for a dynamic zone
+        if not isinstance(name, str) or name.startswith('*'):
+            raise ManagerException(
+                texts.LISTED_INVALID.format(source=self.id, name=name)
+            )
+        idna_encode(name)
 
 
 def _expand(manager):
@@ -61,11 +99,14 @@ def _expand(manager):
     # known which zones one is for, the later ones can't be expanded either:
     # they'd get zones that aren't theirs, with the wrong targets.
     zones = deepcopy(manager.config['zones'])
+    failed = {}
+    if '' in zones:
+        # core fails for all zones when there's one
+        del zones['']
+        failed[''] = ManagerException(texts.CONFIG_NAMELESS)
     dynamic = {
         name: zones.pop(name) for name in list(zones) if name.startswith('*')
     }
-    listed = {}
-    failed = {}
     first = None
     for name, config in dynamic.items():
         if first is not None:
@@ -77,7 +118,7 @@ def _expand(manager):
         zones[name] = deepcopy(config)
         try:
             sources = [
-                listed.setdefault(source.id, _Listed(source))
+                _Listed(source)
                 # core private: _get_sources
                 for source in manager._get_sources(name, config, None)
             ]
@@ -89,14 +130,15 @@ def _expand(manager):
             first = name
             continue
         for source in sources:
-            for invalid, e in source.invalid.items():
+            for invalid, e in source.invalid:
                 # whether it would have been one of this one's
                 only = SimpleNamespace(
                     id=source.id, list_zones=lambda name=invalid: [name]
                 )
-                # core private: _preprocess_zones
+                # core private: _preprocess_zones, the dynamic zone's name can
+                # be anything that isn't the one that's listed
                 if manager._preprocess_zones(
-                    {name: deepcopy(config)}, sources=[only]
+                    {f'*{invalid}': deepcopy(config)}, sources=[only]
                 ):
                     failed.setdefault(invalid, e)
     return zones, failed, first
@@ -139,6 +181,8 @@ def each_zone_details(manager, names=()):
     The same as :func:`zone_details` for zones that core can't look up all at
     once. What's wrong with one doesn't keep it from finding the others. It
     takes a while for many zones, core goes through all of them for each one.
+    A source is asked for its zones once for each dynamic zone that it's for,
+    unless it remembers them.
 
     :param manager: Has the config that the zones are in.
     :type manager: octodns.manager.Manager
@@ -174,7 +218,10 @@ def each_zone_details(manager, names=()):
     finally:
         manager.config['zones'] = configured
     if not names:
-        ret += ((name, None, e) for name, e in failed.items())
+        found = {name for name, _, _ in ret}
+        ret += (
+            (name, None, e) for name, e in failed.items() if name not in found
+        )
     return ret
 
 
@@ -194,10 +241,11 @@ def zone_details(manager, names=()):
              that it isn't known what it stands for.
     :rtype: list[tuple[str, dict or None, Exception or None]]
     '''
-    try:
-        # nothing but core as long as it has no problem
-        found = manager.dnssec_details(*([names] if names else []))
-    except Exception:
-        log.debug('zone_details: failed, trying each zone', exc_info=True)
-        return each_zone_details(manager, names)
+    with _listed_once(manager):
+        try:
+            # nothing but core as long as it has no problem
+            found = manager.dnssec_details(*([names] if names else []))
+        except Exception:
+            log.debug('zone_details: failed, trying each zone', exc_info=True)
+            return each_zone_details(manager, names)
     return [(name, details, None) for name, details in found.items()]

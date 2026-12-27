@@ -21,7 +21,7 @@ from signers import DnssecProvider, ListProvider
 
 from octodns.manager import Manager, ManagerException
 
-from octodns_dnssec_verify.zones import each_zone_details, zone_details
+from octodns_dnssec_verify.zones import zone_details
 
 ENABLED = {'enabled': True}
 GOOD = {'sources': ['plain'], 'targets': ['signer']}
@@ -167,6 +167,24 @@ class TestZoneDetails(TestCase):
         ):
             yield manager, asked, listed
 
+    @contextmanager
+    def one_by_one(self, manager):
+        # has core fail for all zones once it has expanded the dynamic ones
+        details = manager.dnssec_details
+        first = [True]
+
+        def fail_first(names=()):
+            if first:
+                first.clear()
+                # core private: _preprocess_zones
+                manager._preprocess_zones(deepcopy(manager.config['zones']))
+                raise ManagerException('nope')
+            return details(names)
+
+        with patch.object(manager, 'dnssec_details', fail_first):
+            yield
+        self.assertEqual([], first)
+
     def test_as_core(self):
         # one after the other it's the same as core has all at once
         for name, zones in CONFIGS.items():
@@ -178,13 +196,14 @@ class TestZoneDetails(TestCase):
                 expected_asked = sorted(asked)
                 asked.clear()
                 listed.clear()
-                results = each_zone_details(manager)
+                with self.one_by_one(manager):
+                    results = zone_details(manager)
                 self.assertEqual(
                     list(expected.items()), [(n, d) for n, d, _ in results]
                 )
                 self.assertEqual({}, self.errors(results))
                 self.assertEqual(expected_asked, sorted(asked))
-                # each source once
+                # each source once, also when core had asked it before
                 self.assertLessEqual({*listed.values()}, {1})
                 self.assertIs(config, manager.config['zones'])
                 self.assertEqual(before, repr(config))
@@ -211,7 +230,7 @@ class TestZoneDetails(TestCase):
                         manager.dnssec_details([n])
                     self.assertEqual(
                         {n: str(raised.exception)},
-                        self.errors(each_zone_details(manager, [n])),
+                        self.errors(zone_details(manager, [n])),
                     )
 
     def assert_named(self, manager, asked, names):
@@ -219,16 +238,18 @@ class TestZoneDetails(TestCase):
         expected = manager.dnssec_details(names)
         expected_asked = list(asked)
         asked.clear()
-        self.assertEqual(
-            [(n, d, None) for n, d in expected.items()],
-            each_zone_details(manager, names),
-        )
+        with self.one_by_one(manager):
+            found = zone_details(manager, names)
+        self.assertEqual([(n, d, None) for n, d in expected.items()], found)
         self.assertEqual(expected_asked, asked)
 
     def test_keys(self):
         # so there's something to compare
-        with self.manager(CONFIGS['sub zones']) as (manager, _, _):
-            found = each_zone_details(manager)
+        with (
+            self.manager(CONFIGS['sub zones']) as (manager, _, _),
+            self.one_by_one(manager),
+        ):
+            found = zone_details(manager)
         self.assertEqual(
             {'a.example.': 2, 'c.a.example.': 2, 'one.org.': 2},
             {
@@ -316,7 +337,7 @@ class TestZoneDetails(TestCase):
                 with self.assertRaises(Exception):
                     manager.dnssec_details()
                 asked.clear()
-                found = each_zone_details(manager)
+                found = zone_details(manager)
                 self.assertEqual(
                     ['alias.example.', 'bad.example.', 'on.example.'],
                     [name for name, _, _ in found],
@@ -343,7 +364,7 @@ class TestZoneDetails(TestCase):
         }
         with self.manager(zones) as (manager, asked, _):
             self.assertEqual([], zone_details(manager))
-            self.assertEqual([], each_zone_details(manager))
+            self.assertEqual([], zone_details(manager))
             self.assertEqual([], asked)
 
     def test_dynamic(self):
@@ -370,7 +391,7 @@ class TestZoneDetails(TestCase):
                 self.subTest(config),
                 self.manager(zones, LISTS[:1]) as (manager, asked, listed),
             ):
-                found = each_zone_details(manager)
+                found = zone_details(manager)
                 self.assertLessEqual({*listed.values()}, {1})
                 errors = self.errors(found)
                 self.assertEqual(
@@ -427,7 +448,7 @@ class TestZoneDetails(TestCase):
             self.manager(zones) as (manager, _, _),
             patch.object(ListProvider, 'list_zones', fail),
         ):
-            found = each_zone_details(manager)
+            found = zone_details(manager)
         self.assertEqual(['lister'], asked)
         errors = self.errors(found)
         self.assertEqual(['*.org.', '*'], list(errors))
@@ -444,9 +465,119 @@ class TestZoneDetails(TestCase):
                 del zones['*.more.']
             with self.manager(zones, [['one.org.', 'one.net.', bad]]) as found:
                 manager, _, _ = found
-                details = each_zone_details(manager)
+                details = zone_details(manager)
             self.assertEqual(told, list(self.errors(details)))
             self.assertIn(f'one{glob[1:]}', [name for name, _, _ in details])
+
+    def test_listed_once(self):
+        # what a source had at first is what's looked up, whether or not core
+        # can do that for all of them, and it's asked again the next time
+        bad = 'd\xe9 j\xe0.org.'
+        for first, expected in (
+            (['one.org.', 'two.org.'], ['one.org.', 'two.org.']),
+            (['one.org.', 'two.org.', bad], ['one.org.', 'two.org.', bad]),
+        ):
+            for names in ((), ['two.org.']):
+                with (
+                    self.subTest(first=first, names=names),
+                    self.manager(
+                        {'*.org.': {**ORG, 'glob': '*.org.'}, '*': ORG},
+                        [first, ['one.org.']],
+                    ) as (manager, _, listed),
+                ):
+                    found = zone_details(manager, names)
+                    self.assertEqual({'lister': 1}, listed)
+                    self.assertEqual(
+                        names or expected, [name for name, _, _ in found]
+                    )
+                    self.assertNotIn(
+                        'list_zones', vars(manager.providers['lister'])
+                    )
+                    self.assertEqual(
+                        ['one.org.'], [n for n, _, _ in zone_details(manager)]
+                    )
+                    self.assertEqual({'lister': 2}, listed)
+
+    def test_own_list_zones(self):
+        # one that a source has itself is put back
+        with self.manager({'*': ORG}) as (manager, _, _):
+            source = manager.providers['lister']
+            own = source.list_zones = lambda: iter(['one.org.'])
+            found = zone_details(manager)
+            self.assertEqual(['one.org.'], [name for name, _, _ in found])
+            self.assertIs(own, source.list_zones)
+
+    def test_odd_names(self):
+        # whatever a zone is called, the others are looked up
+        dot = 'missing ending dot'
+        no_name = 'that\'s no name of a zone'
+        nameless = 'a zone without a name'
+        for odd, error, in_config in (
+            ('', nameless, True),
+            ('*', no_name, False),
+            ('*.org.', no_name, False),
+            (None, no_name, False),
+            (5, no_name, False),
+            (['one.org.'], no_name, False),
+            ('d\xe9 j\xe0.org.', 'Codepoint', False),
+            ('xn--\xe9.org.', 'disallowed hyphens', False),
+            ('plain', dot, True),
+            ('5', dot, True),
+            ('a..org.', 'double dot', True),
+            ('a b.org.', 'whitespace', True),
+            # core takes these
+            ('.', None, True),
+            ('.org.', None, True),
+            ('x' * 70 + '.org.', None, True),
+            ('\x1b.org.', None, True),
+            ('three.org.', None, True),
+            # it's there already
+            ('ONE.org.', None, False),
+            ('xn--dj-kia8a.org.', None, False),
+        ):
+            static = {'a.example.': ON, 'b.example.': {'alias': 5}}
+            names = ['one.org.', 'D\xe9j\xe0.org.', 'one.net.']
+            others = ['a.example.', 'one.net.', 'one.org.', 'xn--dj-kia8a.org.']
+            dynamic = {'*.net.': {**ORG, 'glob': '*.net.'}, '*': ORG}
+            origins = [({**static, **dynamic}, [odd, *names, odd])]
+            if in_config:
+                origins += [
+                    ({odd: ON, **static, **dynamic}, names),
+                    ({**static, **dynamic, odd: ON}, names),
+                ]
+            for zones, listed in origins:
+                with (
+                    self.subTest(odd=odd, zones=list(zones)),
+                    self.manager(zones, [listed]) as (manager, _, _),
+                ):
+                    found = zone_details(manager)
+                    errors = self.errors(found)
+                    del errors['b.example.']
+                    if error is None:
+                        self.assertEqual({}, errors)
+                    else:
+                        self.assertEqual([str(odd)], list(errors))
+                        self.assertIn(error, errors[str(odd)])
+                    looked_up = {n for n, d, _ in found if d is not None}
+                    self.assertLessEqual({*others}, looked_up)
+                    if error is None:
+                        self.assertIn(str(odd).lower(), looked_up)
+                    # each once, also when it's named
+                    self.assertEqual(
+                        len(found), len({name for name, _, _ in found})
+                    )
+                    self.assertEqual(
+                        [(n, None) for n in others],
+                        [(n, e) for n, _, e in zone_details(manager, others)],
+                    )
+
+    def test_same_odd_name(self):
+        # two that are written the same way are one result
+        with self.manager({'*': ORG}, [['5', 5, 'one.org.']]) as found:
+            manager, _, _ = found
+            self.assertEqual(
+                ['5', 'one.org.'], [n for n, _, _ in zone_details(manager)]
+            )
 
     def test_named(self):
         # one that has nothing to do with a dynamic one that's wrong

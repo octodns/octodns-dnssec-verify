@@ -158,8 +158,8 @@ class TestProviderKeys(TestCase):
             (
                 'More than one DNS provider can sign the zone ("signer", '
                 '"other"). '
-                'octoDNS doesn\'t give a DS record for that, because the '
-                'providers\' keys aren\'t coordinated.',
+                'octoDNS doesn\'t coordinate keys between providers, so it '
+                'gives no DS record for that.',
             ),
             explain(found).first_ds.details,
         )

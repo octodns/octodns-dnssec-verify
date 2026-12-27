@@ -20,6 +20,7 @@ if find_spec('octodns.dnssec') is None:
     raise SkipTest('needs a version of octoDNS with octodns.dnssec')
 
 from octodns_dnssec_verify.lookup import (
+    Addresses,
     Delegation,
     NotDelegatedError,
     _resolver_parent_servers,
@@ -603,11 +604,20 @@ class TestResolverParentServers(LookupTestCase):
         self.assertEqual((TESTS, ['10.1.0.1', 'fd00::1:1']), found)
         self.assertEqual(
             [
-                'lookup: couldn\'t look up the addresses of ns2.tests.: All '
-                'nameservers failed to answer the query.'
+                'lookup: couldn\'t look up all of the addresses of ns2.tests.: '
+                'All nameservers failed to answer the query.'
             ],
             logs,
         )
+
+        # a lookup that fails doesn't matter when there are other addresses
+        found, _, _, logs = self.run_with(
+            lambda: _resolver_parent_servers(NAME),
+            answers={**RESOLVE, ('ns.tests.', 'AAAA'): dns.exception.Timeout()},
+        )
+        self.assertEqual((TESTS, [TLD]), found)
+        self.assertEqual(1, len(logs))
+        self.assertIn('all of the addresses of ns.tests.', logs[0])
 
         # none of them have addresses
         e, _, _, _ = self.run_with(
@@ -661,46 +671,31 @@ class TestNameserverAddresses(LookupTestCase):
     ns_name = dns.name.from_text('ns.tests.')
 
     def test_resolver(self):
-        for answers, expected in (
-            (
-                {
-                    ('ns.tests.', 'A'): ['10.1.0.1'],
-                    ('ns.tests.', 'AAAA'): ['fd00::1:1'],
-                },
-                ['10.1.0.1', 'fd00::1:1'],
-            ),
+        timeout = dns.exception.Timeout()
+        failed = dns.resolver.NoNameservers()
+        v4 = [TLD]
+        v6 = ['fd00::1:1']
+        for a, aaaa, expected in (
+            (v4, v6, Addresses(v4 + v6, None)),
             # no IPv6
-            (
-                {
-                    ('ns.tests.', 'A'): ['10.1.0.1'],
-                    ('ns.tests.', 'AAAA'): dns.resolver.NoAnswer(),
-                },
-                ['10.1.0.1'],
-            ),
-            # one lookup fails, what the other one found is used
-            (
-                {
-                    ('ns.tests.', 'A'): dns.exception.Timeout(),
-                    ('ns.tests.', 'AAAA'): ['fd00::1:1'],
-                },
-                ['fd00::1:1'],
-            ),
+            (v4, dns.resolver.NoAnswer(), Addresses(v4, None)),
             # it doesn't exist
-            ({}, []),
+            (None, None, Addresses([], None)),
+            # one lookup fails, what the other one found is still there
+            (v4, timeout, Addresses(v4, timeout)),
+            (timeout, v6, Addresses(v6, timeout)),
+            # one says there are none and the other fails, there may be some
+            (timeout, None, Addresses([], timeout)),
+            (None, timeout, Addresses([], timeout)),
+            # both fail, it's the first one's
+            (failed, timeout, Addresses([], failed)),
         ):
             found, servers, _, _ = self.run_with(
                 lambda: nameserver_addresses(ZONE, self.ns_name),
-                answers=answers,
+                answers={('ns.tests.', 'A'): a, ('ns.tests.', 'AAAA'): aaaa},
             )
             self.assertEqual(expected, found)
             self.assertEqual([], servers.asked)
-
-        # one says there are none and the other fails, there may be some
-        e, _, _, _ = self.run_with(
-            lambda: nameserver_addresses(ZONE, self.ns_name),
-            answers={('ns.tests.', 'A'): dns.exception.Timeout()},
-        )
-        self.assertIsInstance(e, dns.exception.Timeout)
 
     def test_authoritative(self):
         replies = {
@@ -712,11 +707,12 @@ class TestNameserverAddresses(LookupTestCase):
             },
             (TLD, 'ns.tests.', 'AAAA'): {'aa': True},
         }
-        found, _, resolve_mock, logs = self.run_with(
-            lambda: nameserver_addresses(ZONE, self.ns_name, 'authoritative'),
-            replies,
-        )
-        self.assertEqual([TLD], found)
+
+        def lookup():
+            return nameserver_addresses(ZONE, self.ns_name, 'authoritative')
+
+        found, _, resolve_mock, logs = self.run_with(lookup, replies)
+        self.assertEqual(Addresses([TLD], None), found)
         resolve_mock.assert_not_called()
         # core's part of the lookup logs here too
         self.assertEqual(
@@ -725,13 +721,21 @@ class TestNameserverAddresses(LookupTestCase):
             logs[0],
         )
 
-        # nothing answers
-        e, _, _, _ = self.run_with(
-            lambda: nameserver_addresses(ZONE, self.ns_name, 'authoritative')
-        )
+        # the IPv6 one isn't answered
+        del replies[(TLD, 'ns.tests.', 'AAAA')]
+        found, _, _, _ = self.run_with(lookup, replies)
+        self.assertEqual([TLD], found.addresses)
         self.assertEqual(
-            'no usable response from the servers for . to ns.tests. AAAA',
-            str(e),
+            'no usable response from the servers for tests. to ns.tests. AAAA',
+            str(found.error),
+        )
+
+        # nothing answers
+        found, _, _, _ = self.run_with(lookup)
+        self.assertEqual([], found.addresses)
+        self.assertEqual(
+            'no usable response from the servers for . to ns.tests. A',
+            str(found.error),
         )
 
 

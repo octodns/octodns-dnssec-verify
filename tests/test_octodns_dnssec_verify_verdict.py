@@ -490,6 +490,31 @@ class TestFirstDs(TestCase):
         both = replace(both, dnskey=long.dnskey)
         self.assertEqual([], self.blockers(both, candidates=candidates))
 
+    def test_expired_and_unverifiable(self):
+        # the only signature over the SOA record that checks out has expired,
+        # and the current one can't be checked
+        ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        observed = signed_server((ksk, z1, z2), (ksk,), (z1, z2), expired=(z1,))
+        real = dns.dnssec.validate_rrsig
+
+        def validate_rrsig(rrset_, rrsig, keys, **kwargs):
+            if rrsig.key_tag == dns.dnssec.key_id(z2[1]):
+                raise dns.dnssec.UnsupportedAlgorithm()
+            return real(rrset_, rrsig, keys, **kwargs)
+
+        with patch('dns.dnssec.validate_rrsig', validate_rrsig):
+            found = look_up(
+                observed, parent_ds=(), candidates=(ds_for(ZONE, ksk),)
+            )
+        self.assertEqual(
+            [SIGNATURE_UNVERIFIABLE],
+            [b.reason for b in found.first_ds.blockers],
+        )
+        self.assertEqual(
+            (PENDING, ('signature-validity',)),
+            (found.verdict.status, found.verdict.reasons),
+        )
+
     def test_not_known(self):
         with no_cryptography():
             self.assertEqual(

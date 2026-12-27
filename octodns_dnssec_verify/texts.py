@@ -71,12 +71,13 @@ from .provider import (
     IN_PROGRESS,
     KEYS_NOT_IN_USE,
     KEYS_NOT_REPORTED,
-    KEYS_WITHOUT_SEP,
+    KEYS_WITHOUT_DS,
     NOT_READY,
     NOT_REPORTED,
     NOT_SERVED,
     NOT_SIGNING,
     PROVIDER_FAILED,
+    SEVERAL_SIGNERS,
     SIGNING_UNKNOWN,
     WITHDRAWING,
 )
@@ -1226,7 +1227,6 @@ ERROR_UNKNOWN = 'the reason isn\'t known'
 #: For something that has no text, which tests see to that there isn't.
 MISSING = 'There\'s no explanation for this: {key}.'
 
-#: The heading of a first DS record's part, by whether it's a go.
 #: What a provider has in the way of it, by the provider's name in the config.
 PROVIDER_BLOCKERS = {
     IN_PROGRESS: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it\'s '
@@ -1234,8 +1234,8 @@ PROVIDER_BLOCKERS = {
     KEYS_NOT_IN_USE: 'Your DNS provider {provider} reports no key that\'s ready '
     'for a [[ds]]. The key has to be in use for signing at every provider that '
     'has it.',
-    KEYS_WITHOUT_SEP: 'Your DNS provider {provider} only reports keys without '
-    'the [[sep]], and octoDNS has no [[dss]] for those.',
+    KEYS_WITHOUT_DS: 'Your DNS provider {provider} reports no key that a '
+    '[[ds]] can be made for.',
     PROVIDER_FAILED: 'It isn\'t known whether your DNS provider {provider} is '
     'ready for a [[ds]], because looking that up failed ({error}).',
     NOT_READY: 'Your DNS provider {provider} isn\'t ready for a [[ds]].',
@@ -1243,12 +1243,22 @@ PROVIDER_BLOCKERS = {
     'doesn\'t sign the zone.',
     SIGNING_UNKNOWN: 'It isn\'t known whether your DNS provider {provider} is '
     'ready for a [[ds]], because it doesn\'t tell whether it signs the zone.',
-    WITHDRAWING: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it\'s '
-    'about to stop signing the zone.',
+    SEVERAL_SIGNERS: 'More than one DNS provider can sign the zone '
+    '({provider}). octoDNS doesn\'t give a [[ds]] for that, because the '
+    'providers\' keys aren\'t coordinated.',
+    WITHDRAWING: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it '
+    'has asked the [[parent]] to withdraw the zone\'s [[dss]].',
 }
+#: The heading of a first DS record's part, by whether it's a go.
 FIRST_DS_TITLES = {False: 'First DS: no go', True: 'First DS: go'}
 #: The status of a zone that something went wrong with.
 ZONE_NOT_CHECKED = 'Not checked'
+#: What went wrong when a zone that's named isn't there, and dynamic ones that it
+#: could be one of can't be looked up.
+NOT_FOUND = (
+    'Requested zone "{zone}" not found in config. These dynamic zones couldn\'t '
+    'be looked up ({dynamic})'
+)
 #: What went wrong when a DS record can't be read, and where that one is from.
 INVALID_RECORD = (
     'the {type} record "{record}" from {source} isn\'t valid: {error}'

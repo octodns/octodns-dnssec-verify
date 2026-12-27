@@ -1,71 +1,186 @@
 #
-# Finds the zones in a config that have DNSSEC enabled, each on its own so that
-# one that's misconfigured doesn't hide the others. Core only has a way to get
-# all of their details at once. Like in lookup, what's used of its private API
-# is marked with "core private:".
+# Has core look up the zones to check. When that fails for one of them it fails
+# for all, so then each one is looked up on its own, with core's own functions
+# for each step. Like in lookup, what's used of its private API is marked with
+# "core private:".
 #
 
 from copy import deepcopy
+from logging import getLogger
+from types import SimpleNamespace
+
+from octodns.idna import IdnaError, idna_encode
+from octodns.manager import ManagerException
+
+from . import texts
+
+log = getLogger('DnssecVerify')
+
+
+class _Listed(object):
+    # A source that's only asked once which zones it has, whatever number of
+    # dynamic zones it's for. Names that can't be a zone's are kept apart.
+
+    def __init__(self, source):
+        self.id = source.id
+        self.invalid = {}
+        self._source = source
+        self._error = self._names = None
+        if hasattr(source, 'list_zones'):
+            # core looks for it
+            self.list_zones = self._list_zones
+
+    def _list_zones(self):
+        if self._error is None and self._names is None:
+            try:
+                self._names = self._valid(self._source.list_zones())
+            except Exception as e:
+                self._error = e
+        if self._error is not None:
+            raise self._error
+        return self._names
+
+    def _valid(self, names):
+        ret = []
+        for name in names:
+            try:
+                idna_encode(name)
+            except IdnaError as e:
+                self.invalid[name] = e
+            else:
+                ret.append(name)
+        return ret
 
 
 def _expand(manager):
-    # Replaces dynamic zones with the ones that they stand for, in the manager's
-    # config so that it's done once and not again for each zone. Returns those
-    # for which that failed and why.
+    # The zones with the ones that dynamic zones stand for in place of those,
+    # and what went wrong by the names of what it did for. The config is left
+    # as it is.
     zones = deepcopy(manager.config['zones'])
     dynamic = {
         name: zones.pop(name) for name in list(zones) if name.startswith('*')
     }
+    listed = {}
     failed = {}
     for name, config in dynamic.items():
         # one after the other like core does, the first one gets a zone
-        zones[name] = config
+        zones[name] = deepcopy(config)
         try:
+            sources = [
+                listed.setdefault(source.id, _Listed(source))
+                # core private: _get_sources
+                for source in manager._get_sources(name, config, None)
+            ]
             # core private: _preprocess_zones, changes what it's given
-            manager._preprocess_zones(zones)
+            manager._preprocess_zones(zones, sources=sources)
         except Exception as e:
             del zones[name]
             failed[name] = e
-    manager.config['zones'] = zones
-    return failed
+            continue
+        for source in sources:
+            for invalid, e in source.invalid.items():
+                # whether it would have been one of this one's
+                only = SimpleNamespace(
+                    id=source.id, list_zones=lambda name=invalid: [name]
+                )
+                # core private: _preprocess_zones
+                if manager._preprocess_zones(
+                    {name: deepcopy(config)}, sources=[only]
+                ):
+                    failed.setdefault(invalid, e)
+    return zones, failed
 
 
-def _may_be_enabled(zones, config):
-    # Whether it's not plainly off, core says what's wrong with a config when
-    # it's asked for the zone's details. An alias follows its source.
-    if not isinstance(config, dict):
+def _may_be_enabled(manager, name, config):
+    try:
+        # core private: _zone_dnssec_config, an alias has its source's
+        dnssec = manager._zone_dnssec_config(name, config)
+    except Exception:
+        # core says what's wrong when it's asked for the zone's details
         return True
-    if config.get('alias') and 'dnssec' not in config:
-        config = zones.get(config['alias'])
-        if not isinstance(config, dict):
-            return False
-    dnssec = config.get('dnssec')
-    if isinstance(dnssec, dict):
-        return bool(dnssec) and not (
-            len(dnssec) == 1 and dnssec.get('enabled') is False
+    return bool(dnssec) and dnssec.get('enabled') is True
+
+
+def _not_found(name, zones, failed):
+    # Why a zone that's asked for isn't there when it may be one that a dynamic
+    # zone stands for, None when that isn't it.
+    dynamic = {n: e for n, e in failed.items() if n.startswith('*')}
+    try:
+        if not dynamic or name in zones:
+            return None
+    except Exception:
+        # core has something to say about that
+        return None
+    return ManagerException(
+        texts.NOT_FOUND.format(
+            zone=name,
+            dynamic='; '.join(f'{n}: {e}' for n, e in dynamic.items()),
         )
-    return dnssec is not None
+    )
 
 
-def enabled_zones(manager):
+def each_zone_details(manager, names=()):
     '''
-    Find the zones whose details are to be looked up when none are named.
-
-    This changes the manager's config, its dynamic zones are replaced with the
-    ones that they stand for.
+    The same as :func:`zone_details` for zones that core can't look up all at
+    once. What's wrong with one doesn't keep it from finding the others. It
+    takes a while for many zones, core goes through all of them for each one.
 
     :param manager: Has the config that the zones are in.
     :type manager: octodns.manager.Manager
+    :param names: See :func:`zone_details`.
+    :type names: collection of str
 
-    :return: The names of the zones that have DNSSEC enabled or a config that
-             doesn't tell, in order. Their details have which of them do. Then
-             the names of dynamic zones that it isn't known what they stand
-             for, with what went wrong.
-    :rtype: tuple[list[str], dict[str, Exception]]
+    :rtype: list[tuple[str, dict or None, Exception or None]]
     '''
-    failed = _expand(manager)
-    zones = manager.config['zones']
-    return (
-        sorted(n for n in zones if _may_be_enabled(zones, zones[n])),
-        failed,
-    )
+    configured = manager.config['zones']
+    zones, failed = _expand(manager)
+    ret = []
+    # core looks up an alias's source in there, it's put back below
+    manager.config['zones'] = zones
+    try:
+        selected = names or sorted(
+            name
+            for name in zones
+            if _may_be_enabled(manager, name, zones[name])
+        )
+        for name in selected:
+            error = _not_found(name, zones, failed)
+            details = None
+            if error is None:
+                try:
+                    ((name, details),) = manager.dnssec_details([name]).items()
+                except Exception as e:
+                    error = e
+            # it can be named in more than one way
+            if name not in {found for found, _, _ in ret}:
+                ret.append((name, details, error))
+    finally:
+        manager.config['zones'] = configured
+    if not names:
+        ret += ((name, None, e) for name, e in failed.items())
+    return ret
+
+
+def zone_details(manager, names=()):
+    '''
+    Look up what the providers of zones say about their keys.
+
+    :param manager: Has the config that the zones are in.
+    :type manager: octodns.manager.Manager
+    :param names: The names of the zones, all that have ``dnssec.enabled`` set
+                  to true when empty.
+    :type names: collection of str
+
+    :return: Each zone's name, its entry in what
+             :meth:`octodns.manager.Manager.dnssec_details` returns, and what
+             went wrong when there's none. That can also be for a dynamic zone
+             that it isn't known what it stands for.
+    :rtype: list[tuple[str, dict or None, Exception or None]]
+    '''
+    try:
+        # nothing but core as long as it has no problem
+        found = manager.dnssec_details(*([names] if names else []))
+    except Exception:
+        log.debug('zone_details: failed, trying each zone', exc_info=True)
+        return each_zone_details(manager, names)
+    return [(name, details, None) for name, details in found.items()]

@@ -3,21 +3,17 @@
 #
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from importlib.util import find_spec
 from io import StringIO
 from json import dumps, loads
-from logging import (
-    FileHandler,
-    Handler,
-    getLogger,
-    getLogRecordFactory,
-    setLogRecordFactory,
-)
+from logging import FileHandler, Handler, Logger, getLogger
 from os import close, environ, pipe
 from os.path import join
 from pathlib import Path
 from re import findall
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
@@ -38,9 +34,9 @@ from observations import DAY, INCEPTION, NOW, answer, signed_server
 from octodns.yaml import safe_load
 
 from octodns_dnssec_verify import texts
-from octodns_dnssec_verify.cmds.verify import main
+from octodns_dnssec_verify.cmds.verify import _parent_ds, main
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
-from octodns_dnssec_verify.observe import ZoneObservation
+from octodns_dnssec_verify.observe import UNREACHABLE, ZoneObservation
 
 HERE = Path(__file__).parent
 CONFIG = str(HERE / 'config' / 'verify.yaml')
@@ -126,7 +122,6 @@ class CommandTestCase(TestCase):
                 raise found
             return found
 
-        factory = getLogRecordFactory()
         logger = getLogger()
         handlers, level = list(logger.handlers), logger.level
         text, err = StringIO(), StringIO()
@@ -141,6 +136,8 @@ class CommandTestCase(TestCase):
                 patch(f'{VERIFY}.observe', observe),
                 patch(f'{VERIFY}.parent_ds', parent_ds),
                 patch(f'{VERIFY}.time', lambda: NOW),
+                # it's put back after this
+                patch.object(Logger, 'callHandlers', Logger.callHandlers),
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
@@ -149,7 +146,6 @@ class CommandTestCase(TestCase):
                 except SystemExit as e:
                     status = e.code
         finally:
-            setLogRecordFactory(factory)
             logger.handlers[:] = handlers
             logger.setLevel(level)
         return status, text.getvalue(), err.getvalue()
@@ -198,6 +194,43 @@ class TestOutput(CommandTestCase):
             '--brief', '--problems-only', 'failing.example.'
         )
         self.assertEqual('failing.example. Secure\n', out)
+
+    def test_left_out(self):
+        # that some addresses weren't checked is no problem, but it's something
+        # that couldn't be
+        found = seen('example.com.')
+        away = [
+            replace(
+                s,
+                address=f'2001:db8::{i}',
+                status=UNREACHABLE,
+                no_route=True,
+                soa=None,
+                dnskey=None,
+                ns=None,
+                error='no route',
+            )
+            for i, s in enumerate(found.servers)
+        ]
+        ds = [ds_for('example.com.', KSK)]
+        for servers, shown in (
+            ((*found.servers, *away), True),
+            (found.servers, False),
+        ):
+            self.zones['example.com.'] = replace(found, servers=servers), ds
+            _, out, _ = self.run_main('--problems-only', 'example.com.')
+            self.assertEqual(shown, 'example.com. Secure' in out)
+            self.assertEqual(shown, '[Note] Every nameserver answered' in out)
+            _, out, _ = self.run_main(
+                '--problems-only', '--output-format', 'json', 'example.com.'
+            )
+            zones = loads(out)['zones']
+            self.assertEqual(shown, bool(zones))
+            if shown:
+                self.assertEqual(
+                    ['family-unreachable'],
+                    [f['code'] for f in zones['example.com.']['findings']],
+                )
 
     def test_json(self):
         out = self.assert_output('verify.json', '--output-format', 'json')
@@ -285,8 +318,21 @@ class TestOutput(CommandTestCase):
             found |= {(check, code) for code in findall('`(.*?)`', codes)}
         self.assertEqual(set(texts.FINDINGS), found)
         # and all statuses
-        for status, title in texts.STATUSES.items():
-            self.assertIn(f'| {title} | `{status}` |', readme)
+        _, table = readme.split('| Status | JSON | Meaning |\n')
+        self.assertEqual(
+            {
+                (title, status)
+                for status, title in (
+                    *texts.STATUSES.items(),
+                    ('null', texts.ZONE_NOT_CHECKED),
+                )
+            },
+            set(
+                findall(
+                    r'(?m)^\| ([^|]*) \| `(.*?)` \|', table.split('\n\n')[0]
+                )
+            ),
+        )
 
 
 class TestZones(CommandTestCase):
@@ -440,6 +486,15 @@ class TestZones(CommandTestCase):
             'typo.example.': {**good, 'dnssec': {'enable': True}},
             'odd.example.': {**good, 'dnssec': 'yes'},
             'both.example.': {'alias': 'example.net.', 'dnssec': enabled},
+            'null.example.': {'alias': 'example.net.', 'dnssec': None},
+            'same.example.': {
+                'alias': 'example.net.',
+                'dnssec': {'enabled': False},
+            },
+            'blank.example.': {'alias': 'example.net.', 'dnssec': {}},
+            'number.example.': {'alias': 5},
+            'list.example.': {'alias': ['example.net.']},
+            'idna.example.': {'alias': 'd\xe9 j\xe0.example.'},
             'none.example.': None,
             # these don't have it enabled
             'off.example.': {**good, 'dnssec': {'enabled': False}},
@@ -480,8 +535,9 @@ class TestZones(CommandTestCase):
                 status, out, _ = self.run_main(
                     '--output-format', 'json', config=config
                 )
-                # not again for each zone
-                self.assertEqual(['lister'], asked)
+                # once for all zones and once more to find the ones that are
+                # wrong, not again for each zone
+                self.assertEqual(['lister', 'lister'], asked)
         self.assertEqual(1, status)
         found = loads(out)['zones']
         self.assertEqual(
@@ -495,12 +551,18 @@ class TestZones(CommandTestCase):
             ('typo.example.', 'unknown keys: enable'),
             ('odd.example.', 'must be a mapping'),
             ('both.example.', 'cannot set dnssec'),
+            ('null.example.', 'cannot set dnssec'),
+            ('same.example.', 'cannot set dnssec'),
+            ('blank.example.', 'cannot set dnssec'),
+            ('number.example.', 'Error: '),
+            ('list.example.', 'Error: '),
+            ('idna.example.', 'IdnaError: Codepoint'),
             ('none.example.', 'not found in config'),
             ('*.fails.', 'does not support `list_zones`'),
         ):
             self.assertIn(expected, errors.pop(zone))
         self.assertEqual({}, errors)
-        self.assertEqual(9, len(found))
+        self.assertEqual(15, len(found))
 
     def test_no_first_ds(self):
         # there's no DS record to list, it's told why
@@ -526,7 +588,7 @@ class TestZones(CommandTestCase):
                         'example.com.': [{'dnskey': zsk, 'state': 'active'}]
                     }
                 },
-                'signer only reports keys without the SEP flag',
+                'signer reports no key that a DS record can be made for',
             ),
             (
                 {'error': {'example.com.': 'no\nway'}},
@@ -541,7 +603,8 @@ class TestZones(CommandTestCase):
                         }
                     }
                 },
-                'signer isn\'t ready for a DS record, it\'s about to stop',
+                'signer isn\'t ready for a DS record, it has asked the parent '
+                'zone to withdraw the zone\'s DS records.',
             ),
         ):
             with self.config({}, **{'state': SIGNING, **signer}) as config:
@@ -746,6 +809,19 @@ class TestArguments(CommandTestCase):
             )
 
 
+class Falsy(object):
+    def __bool__(self):
+        return False
+
+    def __str__(self):
+        return 'no\x1bway'
+
+
+class Broken(object):
+    def __str__(self):
+        raise ValueError('nope')
+
+
 class TestUntrusted(CommandTestCase):
     '''
     Whatever comes from somewhere else and wherever it goes, it can't do
@@ -878,14 +954,24 @@ class TestUntrusted(CommandTestCase):
             config = {
                 'version': 1,
                 'disable_existing_loggers': False,
-                'formatters': {'own': {'format': '%(message)s'}},
+                'formatters': {
+                    'own': {'format': '%(message)s'},
+                    'extra': {'format': 'extra %(upstream)s'},
+                },
                 'handlers': {
                     'own': {
                         'class': 'logging.FileHandler',
                         'filename': log,
                         'formatter': 'own',
-                    }
+                    },
+                    'extra': {
+                        'class': 'logging.FileHandler',
+                        'filename': log,
+                        'formatter': 'extra',
+                    },
                 },
+                # like one of a provider
+                'loggers': {'extra': {'handlers': ['extra']}},
                 'root': {'level': 'DEBUG', 'handlers': ['own']},
             }
             Path(path).write_text(dumps(config))
@@ -899,6 +985,12 @@ class TestUntrusted(CommandTestCase):
                     # it's a mistake, that's told as well
                     logger.warning('%d %d', self.ODD)
                     logger.warning(self.ODD, stack_info=True)
+                    # these are put in last
+                    for extra in (self.ODD, ValueError(self.ODD), Broken()):
+                        getLogger('extra').warning(
+                            'x', extra={'upstream': extra}
+                        )
+                    logger.warning(Broken())
                     raise
 
             handlers = []
@@ -918,6 +1010,9 @@ class TestUntrusted(CommandTestCase):
         self.assert_safe(out, written)
         self.assertIn(self.ESCAPED, written.splitlines())
         self.assertIn('ValueError: x\\027[2J', written)
+        self.assertEqual(2, written.splitlines().count(f'extra {self.ESCAPED}'))
+        self.assertIn('extra Broken (ValueError)', written)
+        self.assertIn('Broken (ValueError) ()', written)
         self.assertIn('%d %d (', written)
 
     def test_records(self):
@@ -930,16 +1025,33 @@ class TestUntrusted(CommandTestCase):
 
         def fail(*args):
             getLogger().addHandler(Keep())
+            thread = Thread(
+                target=getLogger().warning, args=('x',), name='a\\b\x1b'
+            )
+            thread.start()
+            thread.join()
             try:
                 raise ValueError(self.ODD)
             except ValueError:
                 getLogger(self.ODD).warning(
-                    '%s', self.ODD, exc_info=True, stack_info=True
+                    '%s',
+                    self.ODD,
+                    exc_info=True,
+                    stack_info=True,
+                    extra={
+                        'a': self.ODD,
+                        'b': [self.ODD],
+                        'c': 5,
+                        'd': None,
+                        'e': Falsy(),
+                    },
                 )
 
         with patch(f'{VERIFY}.check_zone', fail):
             self.run_main('--debug', 'example.com.')
-        record = records[0]
+        # that's no text of a DNS record, its backslashes stay as they are
+        self.assertEqual('a\\b\\027', records[0].threadName)
+        record = next(r for r in records if hasattr(r, 'a'))
         self.assertEqual((), record.args)
         self.assertIsNone(record.exc_info)
         for value in (
@@ -947,5 +1059,36 @@ class TestUntrusted(CommandTestCase):
             record.msg,
             record.exc_text,
             record.stack_info,
+            record.a,
+            record.b,
         ):
             self.assertTrue(value.isprintable(), value)
+        # once
+        self.assertEqual(
+            [self.ESCAPED] * 3, [record.name, record.msg, record.a]
+        )
+        self.assertEqual((5, None), (record.c, record.d))
+        self.assertEqual('no\\027way', record.e)
+        self.assertEqual(__file__, record.pathname)
+
+    def test_escaped_once(self):
+        # names in messages of our own too
+        self.zones['example.com.'] = (
+            seen('example.com.'),
+            dns.exception.DNSException('no\x1bway'),
+        )
+        _, _, err = self.run_main('--debug', 'a\x1b.', 'example.com.')
+        self.assertIn('check_zones: zone=a\\027., failed', err)
+        self.assertIn('the lookup failed: no\\027way', err)
+        self.assertNotIn('\\\\027', err)
+
+        # the handlers' part of it is the only one
+        nope = dns.exception.DNSException('no\x1bway')
+        with (
+            patch(f'{VERIFY}.parent_ds', side_effect=nope),
+            self.assertLogs('DnssecVerify') as logs,
+        ):
+            self.assertIsNone(
+                _parent_ds('a\x1b.', 'resolver', seen('example.com.'))
+            )
+        self.assertIn('zone=a\x1b., ', logs.output[0])

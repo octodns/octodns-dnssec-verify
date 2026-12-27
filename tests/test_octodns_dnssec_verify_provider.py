@@ -50,12 +50,13 @@ from octodns_dnssec_verify.provider import (
     IN_PROGRESS,
     KEYS_NOT_IN_USE,
     KEYS_NOT_REPORTED,
-    KEYS_WITHOUT_SEP,
+    KEYS_WITHOUT_DS,
     NOT_READY,
     NOT_REPORTED,
     NOT_SERVED,
     NOT_SIGNING,
     PROVIDER_FAILED,
+    SEVERAL_SIGNERS,
     SIGNING_UNKNOWN,
     WITHDRAWING,
     add_provider,
@@ -63,6 +64,7 @@ from octodns_dnssec_verify.provider import (
     provider_keys,
 )
 from octodns_dnssec_verify.validate import UNKNOWN_DIGEST_TYPE
+from octodns_dnssec_verify.verdict import NO_CANDIDATES
 
 KSK = {'dnskey': KSK_TEXT, 'state': 'active'}
 ZSK = {'dnskey': ZSK_TEXT, 'state': 'active'}
@@ -93,6 +95,10 @@ def keys_of(*targets):
     return provider_keys({'targets': dict(zip(names, targets))})
 
 
+#: In the way whenever there are two.
+SEVERAL = SEVERAL_SIGNERS, 'signer, other'
+
+
 def text(key):
     return key[1].to_text()
 
@@ -120,12 +126,43 @@ class TestProviderKeys(TestCase):
         self.assert_candidates((KSK_DS,), target(KSK, ZSK))
         # no more is known of it
         self.assert_candidates((KSK_DS,), target({'dnskey': KSK_TEXT}))
-        # each provider's, the same one once
+        # all of them, the same one once
         key = make_key()
         other = {'dnskey': text(key), 'state': 'active'}
-        self.assert_candidates(
-            (KSK_DS, ds_for(ZONE, key)), target(KSK), target(KSK, other)
+        self.assertEqual(
+            sorted((KSK_DS, ds_for(ZONE, key))),
+            sorted(keys_of(target(KSK, other, KSK)).candidates),
         )
+        # one with the same key tag and another algorithm is another key
+        self.assert_candidates(
+            (KSK_DS,),
+            target(
+                KSK, {'ds': [KSK_DS.replace(' 13 ', ' 8 ')], 'state': 'retired'}
+            ),
+        )
+
+    def test_several_signers(self):
+        # like core's records, that has none for them however good they are
+        for second in (target(KSK), target(signing=False), target()):
+            found = keys_of(target(KSK), second)
+            self.assertEqual((), found.candidates)
+            self.assertEqual(
+                (SEVERAL_SIGNERS, 'signer, other'),
+                (found.blockers[0].reason, found.blockers[0].provider),
+            )
+        evaluation = look_up(parent_ds=(), candidates=())
+        found = add_provider(evaluation, keys_of(target(KSK), target(KSK)))
+        self.assertFalse(found.first_ds.go)
+        self.assertEqual(
+            (
+                'More than one DNS provider can sign the zone (signer, other). '
+                'octoDNS doesn\'t give a DS record for that, because the '
+                'providers\' keys aren\'t coordinated.',
+            ),
+            explain(found).first_ds.details,
+        )
+        # the rest is checked all the same
+        self.assertIn('dnskey-provider', {f.check for f in found.findings})
 
     def test_states(self):
         key = make_key()
@@ -144,12 +181,12 @@ class TestProviderKeys(TestCase):
             # also when it's all there is
             odd = target({**KSK, 'state': state})
             self.assert_blocked([(KEYS_NOT_IN_USE, 'signer')], odd)
-            # or another one has it in use
-            both = [(KEYS_NOT_IN_USE, 'signer'), (KEYS_NOT_IN_USE, 'other')]
-            self.assert_blocked(both, odd, target(KSK))
-            self.assert_blocked(both, target(KSK), odd)
-            # known by its DS record is enough
-            self.assert_blocked(both, target({'ds': [KSK_DS]}), odd)
+            # or it's in use as well, known by its DS record is enough
+            for same in (KSK, {'ds': [KSK_DS], 'state': 'active'}):
+                self.assert_blocked(
+                    [(KEYS_NOT_IN_USE, 'signer')],
+                    target(same, {**KSK, 'state': state}),
+                )
         # it's still one that's meant to be served
         found = check_dnskey_provider(
             look_up(server()).facts,
@@ -179,10 +216,14 @@ class TestProviderKeys(TestCase):
             # for it
             for key in (KSK, {'dnskey': text(make_key())}):
                 self.assert_blocked(
-                    [(reason, 'signer')], target(KSK, **state), target(key)
+                    [SEVERAL, (reason, 'signer')],
+                    target(KSK, **state),
+                    target(key),
                 )
                 self.assert_blocked(
-                    [(reason, 'other')], target(key), target(KSK, **state)
+                    [SEVERAL, (reason, 'other')],
+                    target(key),
+                    target(KSK, **state),
                 )
         # there will be keys once it signs the zone
         self.assert_blocked([(NOT_SIGNING, 'signer')], target(signing=False))
@@ -192,23 +233,40 @@ class TestProviderKeys(TestCase):
         ):
             self.assert_blocked([(NOT_READY, 'signer')], target(KSK))
 
-    def test_without_sep(self):
-        # core has no DS record for one of these
-        self.assert_blocked([(KEYS_WITHOUT_SEP, 'signer')], target(ZSK))
+    def test_without_ds(self):
+        # core has no DS record for one of these: without the SEP flag, one
+        # that's revoked and one that isn't for zones, both with it
+        for key in (
+            ZSK,
+            {**KSK, 'dnskey': KSK_TEXT.replace('257', '385', 1)},
+            {**KSK, 'dnskey': KSK_TEXT.replace('257', '1', 1)},
+        ):
+            self.assert_blocked([(KEYS_WITHOUT_DS, 'signer')], target(key))
+            evaluation = look_up(parent_ds=(), candidates=())
+            told, *_ = explain(
+                add_provider(evaluation, keys_of(target(key)))
+            ).first_ds.details
+            self.assertEqual(
+                'Your DNS provider signer reports no key that a DS record can '
+                'be made for.',
+                told,
+            )
 
     def test_unknown(self):
         # it doesn't say which keys there are, that's all there is to go by
         self.assert_candidates(None, target())
         self.assertEqual((), keys_of(target()).blockers)
-        # it's another matter with one from somewhere else
-        self.assert_candidates((KSK_DS,), target(), target(KSK))
-        # but not when nothing's known of it
+        # nor when nothing's known of it, that's in the way
         self.assert_blocked([(PROVIDER_FAILED, 'signer')], target(error='no'))
         self.assert_blocked(
-            [(PROVIDER_FAILED, 'signer')], target(error='no'), target(KSK)
+            [SEVERAL, (PROVIDER_FAILED, 'signer')],
+            target(error='no'),
+            target(KSK),
         )
         self.assert_blocked(
-            [(SIGNING_UNKNOWN, 'signer')], target(signing=None), target(KSK)
+            [SEVERAL, (SIGNING_UNKNOWN, 'signer')],
+            target(signing=None),
+            target(KSK),
         )
 
     def test_any_of_several(self):
@@ -217,12 +275,16 @@ class TestProviderKeys(TestCase):
         retired = {**KSK, 'state': 'retired'}
         fine = {'ready': target(KSK, ZSK), 'by-ds': target({'ds': [KSK_DS]})}
         silent = {'silent': target(), 'no-sep': target(ZSK)}
-        bad = {
+        # going by its state
+        not_ready = {
             'error': target(error='nope'),
             'unsigned': target(signing=False),
             'unknown': target(KSK, signing=None),
             'changing': target(KSK, in_progress=True),
             'stopping': target(KSK, ds_withdrawal_requested=True),
+        }
+        bad = {
+            **not_ready,
             'retired': target(retired, ZSK),
             'unpublished': target({**KSK, 'state': 'unpublished'}),
             'standby': target({**KSK, 'state': 'published'}),
@@ -242,16 +304,26 @@ class TestProviderKeys(TestCase):
                     look_up_first_ds(provider.candidates), provider
                 )
                 first_ds = evaluation.first_ds
-                ready = bool({*names} & {*fine}) and not {*names} & {*bad}
+                ready = n == 1 and names[0] in fine
+                ids = [f'{i}-{name}' for i, name in enumerate(names)]
                 if provider.candidates is None:
-                    self.assertEqual({'silent'}, {*names})
+                    self.assertEqual(('silent',), names)
                     self.assertIsNone(first_ds)
                     continue
                 self.assertEqual(ready, first_ds.go, names)
                 if not ready:
-                    self.assertTrue(first_ds.blockers)
                     told = explain(evaluation).first_ds.details
-                    self.assertTrue(all('our DNS provider' in t for t in told))
+                    self.assertEqual(
+                        n > 1,
+                        f'can sign the zone ({", ".join(ids)})' in told[0],
+                    )
+                    # each one that isn't ready
+                    for id, name in zip(ids, names):
+                        if name in not_ready or n == 1:
+                            self.assertTrue(
+                                any(f'provider {id} ' in t for t in told),
+                                (id, told),
+                            )
 
 
 class TestCheck(TestCase):
@@ -490,6 +562,21 @@ class TestAddProvider(TestCase):
         self.assertNotEqual('dnskey-provider', found.findings[-1].check)
         self.assertEqual(
             evaluation, replace(found, findings=evaluation.findings)
+        )
+
+    def test_other_blockers(self):
+        # what's in the way at the nameservers stays
+        evaluation = look_up(
+            server(), unsigned(name=NS2), parent_ds=(), candidates=()
+        )
+        own = [
+            b for b in evaluation.first_ds.blockers if b.reason != NO_CANDIDATES
+        ]
+        self.assertTrue(own)
+        provider = keys_of(target(KSK, in_progress=True))
+        self.assertEqual(
+            (*own, *provider.blockers),
+            add_provider(evaluation, provider).first_ds.blockers,
         )
 
     def explained(self, *targets):

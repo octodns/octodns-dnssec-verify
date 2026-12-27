@@ -4,13 +4,7 @@ never changes anything.
 '''
 
 from argparse import ArgumentTypeError, RawDescriptionHelpFormatter
-from logging import (
-    WARNING,
-    Formatter,
-    getLogger,
-    getLogRecordFactory,
-    setLogRecordFactory,
-)
+from logging import WARNING, Formatter, Logger, getLogger
 from os import devnull, dup2
 from sys import stdout
 from time import time
@@ -30,14 +24,14 @@ from ..observe import ZONE_BUDGET, Budget, observe
 from ..provider import InvalidRecordError, add_provider, provider_keys
 from ..render import FORMATS, Result
 from ..verdict import BROKEN, evaluate
-from ..zones import enabled_zones
+from ..zones import zone_details
 
 log = getLogger('DnssecVerify')
 
 PROG = 'octodns-dnssec-verify'
 EPILOG = '''\
 exit status:
-  0  no zone is broken and all of them could be checked
+  0  no zone is broken and none failed to be checked
   1  at least one zone is broken
   2  no zone was found to be broken, but at least one couldn't be checked, the
      arguments or the config are invalid, or the output couldn't be written
@@ -63,35 +57,62 @@ def _error(e):
     return f'{name}: {message}' if message else name
 
 
+# what a record has from where it was logged, not from what's logged
+_OF_CALLER = {
+    'filename',
+    'funcName',
+    'levelname',
+    'module',
+    'pathname',
+    'processName',
+    'taskName',
+    'threadName',
+}
+_CALL_HANDLERS = Logger.callHandlers
+
+
+def _text(value):
+    try:
+        return str(value)
+    except Exception as e:
+        return f'{value.__class__.__name__} ({e.__class__.__name__})'
+
+
+def _escape_record(record):
+    try:
+        message = record.getMessage()
+    except Exception:
+        # what's logged doesn't fit its format
+        message = f'{_text(record.msg)} {_text(record.args)}'
+    record.msg, record.args = message, None
+    if record.exc_info:
+        # formatters use this when it's there
+        record.exc_text = Formatter().formatException(record.exc_info)
+        record.exc_info = None
+    for name, value in list(vars(record).items()):
+        # providers have their id from the config in the logger's name, and
+        # anything can be in what's passed as extra
+        if name in _OF_CALLER:
+            value = value and escaped_name(value)
+        elif value is not None and type(value) not in (bool, float, int):
+            value = escaped(_text(value))
+        setattr(record, name, value)
+    # what the ones without any have
+    record.args = ()
+
+
+def _call_handlers(logger, record):
+    _escape_record(record)
+    _CALL_HANDLERS(logger, record)
+
+
 def _escape_logs():
-    # Core and providers log what APIs say as it is. Whatever the handlers and
-    # formatters are, also with --logging-config, they get records without
-    # anything that could do something to a terminal or pass for another line.
-    # Tracebacks quote it too.
-    factory = getLogRecordFactory()
-    formatter = Formatter()
-
-    def create(*args, **kwargs):
-        record = factory(*args, **kwargs)
-        try:
-            message = record.getMessage()
-        except Exception:
-            # what's logged doesn't fit its format
-            message = f'{record.msg} {record.args}'
-        record.msg, record.args = escaped(message), ()
-        # providers have their id from the config in it
-        record.name = escaped(record.name)
-        if record.exc_info:
-            # formatters use this when it's there
-            record.exc_text = escaped(
-                formatter.formatException(record.exc_info)
-            )
-            record.exc_info = None
-        if record.stack_info:
-            record.stack_info = escaped(record.stack_info)
-        return record
-
-    setLogRecordFactory(create)
+    # Core and providers log what APIs say as it is. Every record goes through
+    # this once it's complete and before any handler sees it, whatever the
+    # handlers and formatters are, also with --logging-config. So they get
+    # records without anything that could do something to a terminal or pass for
+    # another line. Tracebacks quote it too.
+    Logger.callHandlers = _call_handlers
 
 
 def _invalid_record(rdtype, record, source, e):
@@ -131,7 +152,7 @@ def _parent_ds(zone_name, method, observation):
         if observation.not_delegated is None:
             log.warning(
                 'parent_ds: zone=%s, the lookup failed: %s',
-                escaped_name(zone_name),
+                zone_name,
                 _error(e),
             )
         return None
@@ -182,29 +203,15 @@ def check_zones(manager, zones, method, timeout):
 
     :rtype: iterator of ~octodns_dnssec_verify.render.Result
     '''
-    names, failed = (zones, {}) if zones else enabled_zones(manager)
-    seen = set()
-    for zone in dict.fromkeys(names):
+    for zone, details, error in zone_details(manager, zones):
         try:
-            ((zone, found),) = manager.dnssec_details([zone]).items()
-            # it can be named in more than one way
-            if zone in seen or not zones and found['enabled'] is not True:
-                continue
-            seen.add(zone)
-            result = Result(zone, check_zone(zone, found, method, timeout))
+            if error is not None:
+                raise error
+            result = Result(zone, check_zone(zone, details, method, timeout))
         except Exception as e:
-            log.debug(
-                'check_zones: zone=%s, failed',
-                escaped_name(zone),
-                exc_info=True,
-            )
+            log.debug('check_zones: zone=%s, failed', zone, exc_info=True)
             result = Result(zone, error=_error(e))
         yield result
-    for zone, e in failed.items():
-        log.debug(
-            'check_zones: zone=%s, failed', escaped_name(zone), exc_info=e
-        )
-        yield Result(zone, error=_error(e))
 
 
 def seconds(value):
@@ -238,8 +245,8 @@ def _parser():
         help='How to find the parent zone\'s nameservers, and each zone\'s DS '
         'records and nameservers\' addresses: ask the system\'s resolver, '
         'whose answers can be cached, or ask the authoritative servers '
-        'starting at the root. Which nameservers a zone has is always asked at '
-        'the parent zone\'s, and the zone\'s records at its own (default: '
+        'starting at the root. The delegation is always read from the parent '
+        'zone\'s nameservers, and the zone\'s records from its own (default: '
         '%(default)s)',
     )
     parser.add_argument(

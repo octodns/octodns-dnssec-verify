@@ -58,8 +58,11 @@ NOT_READY = 'not-ready'
 PROVIDER_FAILED = 'provider-lookup-failed'
 #: Its keys aren't used for signing, or aren't at another provider.
 KEYS_NOT_IN_USE = 'keys-not-in-use'
-#: Its keys don't have the SEP flag, core has no DS records for those.
-KEYS_WITHOUT_SEP = 'keys-without-sep'
+#: It has no keys that core has DS records for.
+KEYS_WITHOUT_DS = 'keys-without-ds'
+#: More than one can sign the zone. Core has no DS record to publish then, their
+#: keys aren't coordinated.
+SEVERAL_SIGNERS = 'several-signers'
 
 _SEP_FLAG = 1
 # None is for a key that no more is known of than that it's published by the
@@ -172,7 +175,8 @@ class ProviderBlocker:
     '''
 
     reason: str
-    #: The provider's id in the config.
+    #: The provider's id in the config, all of them with commas for
+    #: :data:`SEVERAL_SIGNERS`.
     provider: str
     #: What went wrong, for :data:`PROVIDER_FAILED`. May quote the provider's API,
     #: escape it before showing it.
@@ -281,6 +285,11 @@ def provider_keys(details):
     # one provider that isn't ready is enough, resolvers can get answers from
     # the nameservers of any of them
     blockers = []
+    if len(details['targets']) > 1:
+        # going by what core does with them, whether or not all of them sign
+        blockers.append(
+            ProviderBlocker(SEVERAL_SIGNERS, ', '.join(details['targets']))
+        )
     without_ds = []
     for provider, target in details['targets'].items():
         state = target['state']
@@ -300,7 +309,7 @@ def provider_keys(details):
             has_ds = any(key.ds for key in found)
             without_ds.append(
                 ProviderBlocker(
-                    KEYS_NOT_IN_USE if has_ds else KEYS_WITHOUT_SEP, provider
+                    KEYS_NOT_IN_USE if has_ds else KEYS_WITHOUT_DS, provider
                 )
             )
     candidates = () if blockers else _candidates(keys)

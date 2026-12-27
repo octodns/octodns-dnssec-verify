@@ -8,13 +8,21 @@ from dataclasses import dataclass
 from json import dumps
 
 from . import texts
-from .checks import PROBLEM, SKIPPED, WARNING
+from .checks import (
+    ADDRESSES_UNCHECKED,
+    FAMILY_UNREACHABLE,
+    PROBLEM,
+    SKIPPED,
+    WARNING,
+)
 from .explain import Explanation, escaped, glossary
 from .verdict import BROKEN, UNDELEGATED, UNVERIFIED
 
 # what's left with only problems
 _ZONE_STATUSES = {BROKEN, UNDELEGATED, UNVERIFIED}
 _FINDING_STATUSES = {PROBLEM, SKIPPED, WARNING}
+# only notes, but about something that couldn't be checked
+_FINDING_CODES = {ADDRESSES_UNCHECKED, FAMILY_UNREACHABLE}
 
 
 @dataclass(frozen=True)
@@ -36,7 +44,9 @@ def _findings(explanation, problems_only):
     return [
         finding
         for finding in explanation.findings
-        if not problems_only or finding.status in _FINDING_STATUSES
+        if not problems_only
+        or finding.status in _FINDING_STATUSES
+        or finding.code in _FINDING_CODES
     ]
 
 
@@ -112,9 +122,11 @@ def text(results, brief=False, problems_only=False):
     :type results: iterable of Result
     :param brief: Only have a line with each zone's status.
     :type brief: bool
-    :param problems_only: Leave out findings that are fine or only notes, and
+    :param problems_only: Leave out findings that are fine or only notes, but
+                          for notes on addresses that weren't checked, and
                           zones that have no others and whose status isn't
-                          ``broken``, ``undelegated`` or ``unverified``.
+                          ``broken``, ``undelegated`` or ``unverified``. Zones
+                          that couldn't be checked are always there.
     :type problems_only: bool
 
     :return: The text, a part at a time.

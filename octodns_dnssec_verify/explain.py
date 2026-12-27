@@ -566,7 +566,7 @@ def _nameserver_details(writer, finding, details, observation):
                 (
                     _lookup(texts.NAMESERVER_REASONS, detail.reason)
                     if detail.name in known
-                    else texts.NAMESERVER_NOT_ASKED
+                    else texts.NAMESERVER_NOT_CHECKED
                 ),
                 name=escaped_name(detail.name),
                 error=_error(observation.nameserver_errors[detail.name]),
@@ -706,7 +706,7 @@ def _nameservers_text(finding, observation):
         if LAME in statuses:
             return texts.NONE_SERVES
     if finding.code == SOME_FAILED and not statuses & {LAME, NO_ANSWER}:
-        # an address wasn't found, that says nothing about the nameserver
+        # some weren't asked, that says nothing about the nameserver
         return texts.FINDINGS[(finding.check, SOME_UNCHECKED)]
     return None
 

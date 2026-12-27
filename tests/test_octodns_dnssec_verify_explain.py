@@ -40,6 +40,7 @@ if find_spec('octodns.dnssec') is None:
     # script/coverage still fails without it, nothing here can go unnoticed
     raise SkipTest('needs a version of octoDNS with octodns.dnssec')
 
+import test_octodns_dnssec_verify_observe as observe_tests
 import test_octodns_dnssec_verify_provider as provider_tests
 import test_octodns_dnssec_verify_verdict as verdict_tests
 from observations import (
@@ -140,6 +141,10 @@ def wrong_soa(of):
     odd = SIGNED_SOA.replace(' 1 ', ' 2 ', 1)
     assert odd != SIGNED_SOA
     return of(soa=answer('SOA', (odd,), (SOA_RRSIG_ZSK,)))
+
+
+#: What observe says of a nameserver whose addresses it couldn't look up.
+NO_LOOKUP = 'couldn\'t look up all of its addresses: no answer, timed out'
 
 
 def no_route(name, address):
@@ -343,7 +348,7 @@ class TestGolden(TestCase):
         )
         self.assert_golden(
             'none-answered-no-address',
-            look_up(silent, nameserver_errors={NS2: 'timed out'}),
+            look_up(silent, nameserver_errors={NS2: NO_LOOKUP}),
         )
         self.assert_golden(
             'none-answered-out-of-time',
@@ -359,7 +364,7 @@ class TestGolden(TestCase):
         )
         self.assert_golden(
             'none-answered-refused',
-            look_up(refused, nameserver_errors={NS2: 'timed out'}),
+            look_up(refused, nameserver_errors={NS2: NO_LOOKUP}),
         )
 
     def test_unverified_budget(self):
@@ -1601,17 +1606,19 @@ class TestClaims(TestCase):
 
     #: What's said of none, and when that's so.
     NONE = {
-        r'none of the zone\'s nameservers answered\.': lambda self, facts: (
-            self.scope(facts, 'asked') == 0 and not self.any_lame(facts)
+        r'none of the zone\'s nameservers gave a usable answer\.': (
+            lambda self, facts: self.scope(facts, 'asked') == 0
+            and not self.any_lame(facts)
         ),
-        r'none of the zone\'s nameservers answered for': lambda self, facts: (
-            self.scope(facts, 'asked') == 0 and self.any_lame(facts)
+        r'none of the zone\'s nameservers gave a usable answer for': (
+            lambda self, facts: self.scope(facts, 'asked') == 0
+            and self.any_lame(facts)
         ),
-        r'none of the nameservers that were asked answered\.': (
+        r'none of the nameservers that were asked gave a usable answer\.': (
             lambda self, facts: self.scope(facts, 'asked') == 2
             and not self.any_lame(facts)
         ),
-        r'none of the nameservers that were asked answered for': (
+        r'none of the nameservers that were asked gave a usable answer for': (
             lambda self, facts: self.scope(facts, 'asked') == 2
             and self.any_lame(facts)
         ),
@@ -2082,7 +2089,7 @@ class TestExplain(TestCase):
             (
                 look_up(failed(LAME)),
                 'nameservers-answer',
-                'None of the zone\'s nameservers answered for the zone.',
+                'None of the zone\'s nameservers gave a usable answer for the zone.',
                 'At least one can be reached, but says that it doesn\'t serve '
                 'the zone or can\'t. If that\'s what resolvers get from all of '
                 'them, the zone doesn\'t work.',
@@ -2727,11 +2734,15 @@ class TestExplain(TestCase):
         lame = failed(LAME, error='it answered with REFUSED')
         errors = {'nameserver_errors': {NS1: 'timed out'}}
         for servers, kwargs, summary in (
-            ((failed(),), {}, 'None of the zone\'s nameservers answered.'),
+            (
+                (failed(),),
+                {},
+                'None of the zone\'s nameservers gave a usable answer.',
+            ),
             (
                 (lame, failed()),
                 {},
-                'None of the zone\'s nameservers answered for the zone.',
+                'None of the zone\'s nameservers gave a usable answer for the zone.',
             ),
             ((failed(**late),), {'budget_exhausted': True}, None),
             ((), {'servers': (), **errors}, 'be asked, because none of their'),
@@ -2782,8 +2793,8 @@ class TestExplain(TestCase):
         )
         self.assertEqual(
             (
-                'Nameserver ns3.signed.tests.: none of its addresses could be '
-                'found (it has no addresses), so it wasn\'t asked.',
+                'Nameserver ns3.signed.tests. wasn\'t checked (it has no '
+                'addresses).',
             ),
             found.details,
         )
@@ -3028,6 +3039,66 @@ class TestExplain(TestCase):
         self.assertIn(
             'keep the keys from nameserver ns2.signed.tests. (10.3.0.2)', line
         )
+
+
+class TestObserved(observe_tests.ObserveTestCase):
+    # with the reasons that observe gives, nothing's claimed beyond those
+
+    def details(self, replies, *args):
+        seen, _, _, _ = self.observe(replies, *args)
+        return finding(
+            verdict.evaluate(seen, (), NOW), 'nameservers-answer'
+        ).details
+
+    def test_nameserver_limit(self):
+        # the last one has an address, nobody looked for it
+        names, replies = observe_tests.TestObserve.chained(self, 33)
+        self.assertEqual(
+            (
+                f'Nameserver {names[-1]} wasn\'t checked (it wasn\'t asked, the '
+                'zone has more than 32 nameservers).',
+            ),
+            self.details(replies),
+        )
+
+    def test_nameserver_addresses(self):
+        replies = {
+            **observe_tests.TWO_GLUED,
+            **observe_tests.signed_server(ADDR1, ns=(NS1, NS2, NS3)),
+            **observe_tests.signed_server(ADDR2, ns=(NS1, NS2, NS3)),
+        }
+        self.assertEqual(
+            (
+                'Nameserver ns3.signed.tests. wasn\'t checked (couldn\'t look '
+                'up all of its addresses: no usable response from the servers '
+                'for . to ns3.signed.tests. A).',
+            ),
+            self.details(replies),
+        )
+        replies.update(observe_tests.addresses(NS3))
+        self.assertEqual(
+            (
+                'Nameserver ns3.signed.tests. wasn\'t checked (it has no '
+                'addresses).',
+            ),
+            self.details(replies),
+        )
+
+    def test_unusable_answer(self):
+        # it did answer, just not with anything that can be used
+        names, replies = observe_tests.TestObserve.chained(self, 1)
+        address = '10.9.0.0'
+        for error in (dns.exception.FormError(), dns.exception.Timeout()):
+            replies[(address, ZONE, 'SOA')] = error
+            seen, _, _, _ = self.observe(replies)
+            found = finding(
+                verdict.evaluate(seen, (), NOW), 'nameservers-answer'
+            )
+            self.assertEqual(
+                'None of the zone\'s nameservers gave a usable answer.',
+                found.summary,
+            )
+            self.assertIn('got no usable answer (SOA query: ', found.details[0])
 
 
 class TestUntrusted(TestCase):

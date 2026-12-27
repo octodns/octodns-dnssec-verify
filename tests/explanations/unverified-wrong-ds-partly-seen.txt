@@ -3,7 +3,7 @@ signed.tests. Not verified
 
 [Warning] At least one of the zone's nameservers didn't answer as it should.
   Resolvers that get no answer from it have to try another one, which makes the zone slower.
-  - Nameserver ns2.signed.tests. (10.3.0.2): at least one query wasn't answered (timed out).
+  - Nameserver ns2.signed.tests. (10.3.0.2): at least one query got no usable answer (timed out).
 
 [Warning] The parent zone has a DS record that doesn't work on at least one nameserver whose keys were seen.
   Resolvers only need one that works, so this isn't known to make anything fail.

@@ -1,0 +1,397 @@
+#
+# Asks a zone's nameservers what they serve, directly
+#
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from logging import getLogger
+from time import monotonic
+from types import MappingProxyType
+
+import dns.exception
+import dns.flags
+import dns.message
+import dns.name
+import dns.query
+import dns.rcode
+import dns.rdataclass
+import dns.rdatatype
+import dns.rrset
+
+from octodns.dnssec import EDNS_PAYLOAD, QUERY_TIMEOUT
+from octodns.idna import idna_decode
+
+from .lookup import (
+    Delegation,
+    NotDelegatedError,
+    find_delegation,
+    nameserver_addresses,
+)
+
+log = getLogger('DnssecVerify')
+
+# Seconds to spend on one zone by default. A healthy zone takes a few. An
+# address that doesn't answer costs one QUERY_TIMEOUT, so this leaves room for
+# more than a dozen of them. Running out makes a zone unverifiable, so it's
+# meant to only happen to zones that are in trouble.
+ZONE_BUDGET = 60
+
+# What came of asking a nameserver at one of its addresses.
+#: It answered every query with authority.
+OK = 'ok'
+#: It can't be reached from this host at all, e.g. IPv6 without a route.
+UNREACHABLE = 'unreachable'
+#: It didn't answer, or not with something usable.
+NO_ANSWER = 'no-answer'
+#: It answered, but not with authority for the zone.
+LAME = 'lame'
+#: The zone's time ran out first, this says nothing about the nameserver.
+UNCHECKED = 'unchecked'
+
+
+class BudgetExhaustedError(dns.exception.DNSException):
+    '''
+    The time allowed for a zone ran out.
+    '''
+
+
+class Budget(object):
+    '''
+    The time that can be spent on one zone. It starts when it's created.
+
+    It's checked before each query to the zone's nameservers, whose timeout is
+    cut to what's left, and before finding the delegation and looking up each
+    nameserver's addresses. Those lookups can't be interrupted, they have
+    limits of their own, so a zone can take longer than its budget by as much
+    as the one that was under way.
+    '''
+
+    def __init__(self, seconds=ZONE_BUDGET):
+        '''
+        :param seconds: How long the zone can take.
+        :type seconds: int or float
+        '''
+        self.seconds = seconds
+        #: Whether anything was given up on because the time ran out.
+        self.exhausted = False
+        self._deadline = monotonic() + seconds
+
+    def remaining(self):
+        '''
+        :return: The seconds left, 0 when there are none.
+        :rtype: int or float
+        '''
+        return max(0, self._deadline - monotonic())
+
+    def exhaust(self):
+        '''
+        Note that something is given up on for lack of time.
+
+        :return: The error to raise.
+        :rtype: BudgetExhaustedError
+        '''
+        self.exhausted = True
+        return BudgetExhaustedError(
+            f'the {self.seconds:g} seconds allowed for the zone ran out'
+        )
+
+    def check(self):
+        '''
+        :return: The seconds left, more than 0.
+        :rtype: int or float
+
+        :raises BudgetExhaustedError: When there are none.
+        '''
+        remaining = self.remaining()
+        if not remaining:
+            raise self.exhaust()
+        return remaining
+
+
+@dataclass(frozen=True)
+class Answer:
+    '''
+    A nameserver's authoritative answer to one query. Both are None when it
+    said there are no such records.
+    '''
+
+    #: The records asked for.
+    rrset: dns.rrset.RRset | None = None
+    #: The signatures covering them.
+    rrsig: dns.rrset.RRset | None = None
+
+
+@dataclass(frozen=True)
+class ServerObservation:
+    '''
+    What one of a zone's nameservers answered at one of its addresses.
+
+    :attr:`soa`, :attr:`dnskey` and :attr:`ns` are None when that query wasn't
+    answered with authority, or wasn't made because one before it wasn't. The
+    ones that were answered are kept whatever the status.
+    '''
+
+    #: The nameserver's name.
+    name: dns.name.Name
+    address: str
+    #: One of the status constants, e.g. :data:`OK`.
+    status: str = OK
+    #: Whether the parent delegates to it, otherwise it's only in the zone's
+    #: own NS records.
+    in_parent: bool = True
+    soa: Answer | None = None
+    dnskey: Answer | None = None
+    ns: Answer | None = None
+    #: Why the status isn't :data:`OK`. May quote DNS answers, escape it
+    #: before showing it.
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ZoneObservation:
+    '''
+    What was seen of a zone in live DNS, see :func:`observe`.
+    '''
+
+    #: The zone's (IDNA encoded) name.
+    zone_name: str
+    #: How the delegation and addresses were looked up, ``resolver`` or
+    #: ``authoritative``.
+    method: str = 'resolver'
+    #: None when it couldn't be found, then nothing below was looked at.
+    delegation: Delegation | None = None
+    #: What kept the delegation from being found.
+    delegation_error: dns.exception.DNSException | None = None
+    #: One for each address of each nameserver.
+    servers: tuple[ServerObservation, ...] = ()
+    #: Why no address is known for a nameserver, so that there's nothing in
+    #: :attr:`servers` for it. May quote DNS answers, escape it before showing
+    #: it.
+    nameserver_errors: Mapping[dns.name.Name, str] = field(default_factory=dict)
+    #: Whether anything wasn't checked because the zone's time ran out.
+    budget_exhausted: bool = False
+
+    @property
+    def not_delegated(self):
+        '''
+        The parent's answer that the zone isn't delegated, None when it is or
+        when that isn't known.
+        '''
+        error = self.delegation_error
+        return error if isinstance(error, NotDelegatedError) else None
+
+    @property
+    def shared(self):
+        '''
+        Whether the parent's servers serve the zone as well, see
+        :class:`~octodns_dnssec_verify.lookup.Delegation`.
+        '''
+        return self.delegation is not None and self.delegation.shared
+
+
+def _error(e):
+    if isinstance(e, dns.exception.Timeout):
+        return 'no answer, timed out'
+    return str(e) or e.__class__.__name__
+
+
+def _send(send, query, address, budget, **kwargs):
+    timeout = min(QUERY_TIMEOUT, budget.check())
+    try:
+        return send(query, address, timeout=timeout, **kwargs)
+    except dns.exception.Timeout as e:
+        if timeout < QUERY_TIMEOUT:
+            # it wasn't given the usual time to answer, that's not on it
+            raise budget.exhaust() from e
+        raise
+
+
+def _ask(name, rdtype, address, budget):
+    '''
+    Ask a server for a name's records and their signatures, without recursion,
+    over UDP and then over TCP when the UDP response is truncated.
+
+    :return: The response and the answer in it.
+    :rtype: tuple(dns.message.Message, Answer)
+    '''
+    query = dns.message.make_query(
+        name, rdtype, use_edns=0, payload=EDNS_PAYLOAD, want_dnssec=True
+    )
+    query.flags &= ~dns.flags.RD
+    try:
+        response = _send(
+            dns.query.udp, query, address, budget, raise_on_truncation=True
+        )
+    except dns.message.Truncated:
+        try:
+            response = _send(dns.query.tcp, query, address, budget)
+        except OSError as e:
+            # it answered over UDP, so it's reachable, it's failing
+            raise dns.exception.DNSException(
+                'its UDP answer was truncated and retrying over TCP failed: '
+                f'{e}'
+            ) from e
+    rrset = response.get_rrset(response.answer, name, dns.rdataclass.IN, rdtype)
+    rrsig = response.get_rrset(
+        response.answer,
+        name,
+        dns.rdataclass.IN,
+        dns.rdatatype.RRSIG,
+        covers=rdtype,
+    )
+    return response, Answer(rrset, rrsig)
+
+
+def _probe(zone_name, ns_name, address, in_parent, budget):
+    '''
+    Ask one of the zone's nameservers, at one of its addresses, for the zone's
+    SOA, DNSKEY and NS records. It stops at the first query that fails.
+
+    :rtype: ServerObservation
+    '''
+    name = dns.name.from_text(zone_name)
+    status = OK
+    error = None
+    answers = {}
+    for rdtype in (dns.rdatatype.SOA, dns.rdatatype.DNSKEY, dns.rdatatype.NS):
+        type_text = dns.rdatatype.to_text(rdtype)
+        try:
+            response, answer = _ask(name, rdtype, address, budget)
+        except BudgetExhaustedError as e:
+            status = UNCHECKED
+            error = f'{type_text} query: {e}'
+            break
+        except OSError as e:
+            status = UNREACHABLE
+            error = f'can\'t be reached from here: {_error(e)}'
+            break
+        except (EOFError, dns.exception.DNSException) as e:
+            status = NO_ANSWER
+            error = f'{type_text} query: {_error(e)}'
+            break
+        rcode = response.rcode()
+        aa = response.flags & dns.flags.AA
+        if not aa or rcode != dns.rcode.NOERROR:
+            status = LAME
+            error = (
+                f'answered the {type_text} query with '
+                f'{dns.rcode.to_text(rcode)}{"" if aa else " without authority"}'
+                ', it doesn\'t serve the zone'
+            )
+            break
+        answers[type_text.lower()] = answer
+    log.info(
+        'observe: zone=%s, %s (%s): %s%s',
+        idna_decode(zone_name),
+        ns_name,
+        address,
+        status,
+        f', {error}' if error else '',
+    )
+    return ServerObservation(
+        name=ns_name,
+        address=address,
+        status=status,
+        in_parent=in_parent,
+        error=error,
+        **answers,
+    )
+
+
+def observe(zone_name, method='resolver', budget=None):
+    '''
+    Look at a zone in live DNS: find its delegation at the parent and ask each
+    of its nameservers, those in the delegation and those only in the zone's
+    own NS records, at each of their addresses for the zone's SOA, DNSKEY and
+    NS records and their signatures.
+
+    The nameservers are asked directly whatever the ``method``, a resolver's
+    answer wouldn't show differences between them. The zone's DS records at
+    its parent aren't looked up, see :func:`octodns.dnssec.parent_ds`.
+
+    :param zone_name: The zone's (IDNA encoded) name.
+    :type zone_name: str
+    :param method: How to find the delegation and the nameservers' addresses,
+                   ``resolver`` or ``authoritative``, see
+                   :func:`~octodns_dnssec_verify.lookup.find_delegation`.
+    :type method: str
+    :param budget: The time the zone can take, by default a new
+                   :class:`Budget` of :data:`ZONE_BUDGET` seconds.
+    :type budget: Budget or None
+
+    :return: What was seen. Failed lookups and queries are part of it, they
+             don't raise.
+    :rtype: ZoneObservation
+
+    :raises ValueError: When ``method`` isn't a known lookup method.
+    '''
+    decoded_zone_name = idna_decode(zone_name)
+    if budget is None:
+        budget = Budget()
+    try:
+        budget.check()
+        delegation = find_delegation(zone_name, method)
+    except dns.exception.DNSException as e:
+        log.info(
+            'observe: zone=%s, %s: %s',
+            decoded_zone_name,
+            (
+                'not delegated'
+                if isinstance(e, NotDelegatedError)
+                else 'couldn\'t find the delegation'
+            ),
+            _error(e),
+        )
+        return ZoneObservation(
+            zone_name=zone_name,
+            method=method,
+            delegation_error=e,
+            budget_exhausted=budget.exhausted,
+        )
+
+    servers = []
+    nameserver_errors = {}
+
+    def ask(ns_names, in_parent):
+        for ns_name in ns_names:
+            # the parent's glue and the nameserver's own addresses, resolvers
+            # may use either
+            addresses = list(delegation.glue.get(ns_name, []))
+            try:
+                budget.check()
+                found = nameserver_addresses(zone_name, ns_name, method)
+            except dns.exception.DNSException as e:
+                if not addresses:
+                    nameserver_errors[ns_name] = (
+                        f'couldn\'t look up its addresses: {_error(e)}'
+                    )
+                    continue
+                found = []
+            addresses.extend(a for a in found if a not in addresses)
+            if not addresses:
+                nameserver_errors[ns_name] = 'it has no addresses'
+            # once the time has run out each is recorded as unchecked
+            for address in addresses:
+                servers.append(
+                    _probe(zone_name, ns_name, address, in_parent, budget)
+                )
+
+    ask(delegation.nameservers, True)
+    # nameservers in the zone's own NS records that the parent doesn't
+    # delegate to, resolvers may use them too. Names compare without regard to
+    # case.
+    apex = {
+        rdata.target
+        for server in servers
+        if server.ns is not None
+        for rdata in server.ns.rrset or []
+    }
+    ask(sorted(apex - set(delegation.nameservers)), False)
+    return ZoneObservation(
+        zone_name=zone_name,
+        method=method,
+        delegation=delegation,
+        servers=tuple(servers),
+        nameserver_errors=MappingProxyType(nameserver_errors),
+        budget_exhausted=budget.exhausted,
+    )

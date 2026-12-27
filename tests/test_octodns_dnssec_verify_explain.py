@@ -968,6 +968,34 @@ class TestVocabulary(TestCase):
         self.assertIn('nope', text.summary)
         self.assertEqual('', text.meaning)
 
+    def test_words_in_words(self):
+        # explain fills these in until there are none left, so none can have
+        # itself in it, not even through others
+        def inside(name, outer=()):
+            if name in outer:
+                raise AssertionError(' > '.join((*outer, name)))
+            words = texts.EITHER.get(name) or texts.BY_SCOPE[name][1]
+            for inner in re.findall(
+                r'<<(\w+)>>', ' '.join(filter(None, words))
+            ):
+                inside(inner, (*outer, name))
+
+        for name in (*texts.EITHER, *texts.BY_SCOPE):
+            inside(name)
+        # and that's found
+        for changes, expected in (
+            ({'use_13': ('', '<<use_13>>')}, 'use_13 > use_13'),
+            (
+                {'use_13': ('', '<<no_check>>'), 'no_check': ('<<use_13>>',)},
+                'use_13 > no_check > use_13',
+            ),
+        ):
+            with (
+                patch.dict(texts.EITHER, changes),
+                self.assertRaisesRegex(AssertionError, expected),
+            ):
+                inside('use_13')
+
     def test_scope(self):
         # what's said of every nameserver is said of ones that are known, but
         # for what makes no claim
@@ -2549,18 +2577,27 @@ class TestExplain(TestCase):
             self.assertFalse(found.go)
             self.assertTrue(found.meaning.startswith(meaning), found.meaning)
             self.assertEqual(not candidates, given in found.details)
-        found = explain(
-            look_up(unsigned(), parent_ds=(), candidates=())
-        ).first_ds
-        self.assertIn(
-            'Your DNS provider shows the DS record once it signs the zone.',
-            found.details,
-        )
-        self.assertEqual(
-            'The zone isn\'t signed, so there\'s no DS record to publish yet.',
-            found.summary,
-        )
-        self.assertNotIn('sorted out', found.meaning)
+        # also with an address that this computer has no route to
+        for servers, where in (
+            ((unsigned(),), ''),
+            (
+                (unsigned(), no_route(NS1, 'fd00::1')),
+                ' at any address that was checked',
+            ),
+        ):
+            found = explain(
+                look_up(*servers, parent_ds=(), candidates=())
+            ).first_ds
+            self.assertIn(
+                'Your DNS provider shows the DS record once it signs the zone.',
+                found.details,
+            )
+            self.assertEqual(
+                f'The zone isn\'t signed{where}, so there\'s no DS record to '
+                'publish yet.',
+                found.summary,
+            )
+            self.assertNotIn('sorted out', found.meaning)
         # there's more to it when it isn't known of all, or there are keys
         unknown = (
             'No DS record was given to check, and it isn\'t known whether the '
@@ -2606,7 +2643,35 @@ class TestExplain(TestCase):
                 late,
                 'A signature that a DS record would depend on has expired.',
             ),
+            (
+                # there's nothing wrong with the ones on the first one
+                (
+                    signed_server((a, z), (a,), (z,), ns=BOTH),
+                    signed_server(
+                        (a, z),
+                        (a,),
+                        (z,),
+                        expired=(a, z),
+                        name=NS2,
+                        address=ADDR2,
+                        ns=BOTH,
+                    ),
+                ),
+                {},
+                'A signature that a DS record would depend on has expired.',
+            ),
             ((wrong_soa(ns1), wrong_soa(ns2)), {}, soa),
+            (
+                # what that leaves out isn't in the way
+                (
+                    wrong_soa(ns1),
+                    wrong_soa(ns2),
+                    no_route(NS1, 'fd00::1'),
+                    no_route(NS2, 'fd00::2'),
+                ),
+                {},
+                soa,
+            ),
             (
                 (ns1(), ns2()),
                 {'now': INCEPTION - DAY},

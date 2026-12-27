@@ -26,3 +26,16 @@ class DnssecProvider(BaseProvider):
 
     def _dnssec_keys(self, zone):
         return self.keys.get(zone.name, [])
+
+
+class PlainProvider(BaseProvider):
+    '''
+    One that can't sign zones.
+    '''
+
+    SUPPORTS_GEO = False
+    SUPPORTS = {'A'}
+
+    def __init__(self, id):
+        self.log = getLogger(f'PlainProvider[{id}]')
+        super().__init__(id)

@@ -59,8 +59,8 @@ from octodns_dnssec_verify.explain import (
     Explanation,
     _error,
     _join,
-    _untrusted,
     _when,
+    escaped,
     explain,
     glossary,
 )
@@ -71,6 +71,8 @@ from octodns_dnssec_verify.observe import (
     UNCHECKED,
     UNREACHABLE,
 )
+from octodns_dnssec_verify.render import Result
+from octodns_dnssec_verify.render import text as render_text
 
 GOLDEN = Path(__file__).parent / 'explanations'
 BOTH = answer('NS', (NS1.to_text(), NS2.to_text()), ())
@@ -102,26 +104,9 @@ def not_delegated(exists):
 
 
 def lines(explanation):
-    # all of it as text, the way that something could show it
-    verdict_ = explanation.verdict
-    ret = [f'{explanation.zone} {verdict_.title}', f'  {verdict_.summary}']
-    ret += [f'  - {line}' for line in verdict_.details]
-    for found in explanation.findings:
-        ret += ['', f'[{found.title}] {found.summary}']
-        ret += [f'  {found.meaning}'] if found.meaning else []
-        ret += [f'  - {line}' for line in found.details]
-    parts = [verdict_, *explanation.findings]
-    first = explanation.first_ds
-    if first is not None:
-        parts.append(first)
-        ret += ['', f'First DS: {"go" if first.go else "no go"}']
-        ret += [f'  {first.summary}', f'  {first.meaning}']
-        ret += [f'  * {record}' for record in first.records]
-        ret += [f'  - {line}' for line in first.details]
-        ret += [f'  ({line})' for line in first.notes]
-    ret.append('')
-    ret += [f'{term.title}: {term.text}' for term in glossary(*parts)]
-    return ret
+    # all of it as text, the way that the command shows it
+    result = Result(explanation.zone, explanation)
+    return ''.join(render_text([result])).splitlines()
 
 
 def finding(evaluation, check):
@@ -1003,8 +988,8 @@ class TestUntrusted(TestCase):
             ('\u202e \u200b', '\\u202e \\u200b'),
             ('\U000e0001', '\\U000e0001'),
         ):
-            self.assertEqual(expected, _untrusted(text))
-            self.assertEqual(expected, _untrusted(expected))
+            self.assertEqual(expected, escaped(text))
+            self.assertEqual(expected, escaped(expected))
 
     def test_error(self):
         self.assertEqual('timed out', _error('timed out.'))

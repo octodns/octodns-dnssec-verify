@@ -951,3 +951,18 @@ WITH_KEYS_FROM = (
 )
 #: Added to KEYS_NOT_SHARED when it's only so for the algorithm of a DS record.
 FOR_ALGORITHM = 'It takes one with [[algorithm]] {ds_algorithm} for {ds}.'
+
+#: The heading of a first DS record's part, by whether it's a go.
+FIRST_DS_TITLES = {False: 'First DS: no go', True: 'First DS: go'}
+#: The status of a zone that something went wrong with.
+NOT_CHECKED = 'Not checked'
+#: What went wrong when a DS record can't be read, and where that one is from.
+INVALID_DS = 'the DS record "{record}" from {source} isn\'t valid: {error}'
+FROM_PARENT = 'the parent zone'
+FROM_PROVIDER = 'your DNS provider'
+#: After all zones, how many have which status.
+ZONES_CHECKED = 'Zones: {found}.'
+NO_ZONES = (
+    'There are no zones to check. None in the config have dnssec.enabled set '
+    'to true. To check others, name them.'
+)

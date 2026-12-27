@@ -45,3 +45,5 @@ NS records: The records that name a zone's nameservers. The parent zone has some
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
 DNSKEY record: One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it.
 SOA record: A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too.
+
+Zones: 1 broken.

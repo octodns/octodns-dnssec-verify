@@ -1,0 +1,40 @@
+providers:
+  signer:
+    class: signers.DnssecProvider
+    keys:
+      # the tests have the private ones
+      example.com.:
+        - dnskey: 257 3 13 K0+CBUsjRRwQwIxPh9bf1LwtF4xxs74MqsXRaxG47ZwpvrqxWOk6iMnZmZFYVSHDIP7z2srOJ+JBs7W4LHGcOA==
+          state: active
+        - dnskey: 256 3 13 1b/WKqLdUtYtAqe7v0DES3iGti4CJfBmFNdnW+xH3sBWKQK3liMaDwDBlfYM38SIcE41HnaO+TWXOMZTz2AYWg==
+          state: active
+      example.net.:
+        - dnskey: 257 3 13 K0+CBUsjRRwQwIxPh9bf1LwtF4xxs74MqsXRaxG47ZwpvrqxWOk6iMnZmZFYVSHDIP7z2srOJ+JBs7W4LHGcOA==
+          state: active
+        - dnskey: 256 3 13 1b/WKqLdUtYtAqe7v0DES3iGti4CJfBmFNdnW+xH3sBWKQK3liMaDwDBlfYM38SIcE41HnaO+TWXOMZTz2AYWg==
+          state: active
+    error:
+      failing.example.: "403\nForbidden"
+  plain:
+    class: signers.PlainProvider
+zones:
+  example.com.: &enabled
+    dnssec:
+      enabled: true
+    sources:
+      - plain
+    targets:
+      - signer
+  example.net.: *enabled
+  # these don't have it, they're only checked when they're named
+  example.org.: &plain
+    sources:
+      - plain
+    targets:
+      - plain
+  failing.example.:
+    sources:
+      - plain
+    targets:
+      - signer
+  déjà.example.: *plain

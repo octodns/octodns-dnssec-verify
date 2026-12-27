@@ -117,7 +117,7 @@ class Explanation:
     first_ds: FirstDsText | None = None
 
 
-def _untrusted(text):
+def escaped(text):
     '''
     Text that came from the DNS or quotes it, with everything that could do
     something to a terminal or a log escaped the way it is in names.
@@ -132,7 +132,7 @@ def _untrusted(text):
 
 
 def _error(error):
-    text = _untrusted(error or 'the reason isn\'t known').rstrip('.')
+    text = escaped(error or 'the reason isn\'t known').rstrip('.')
     return text if len(text) <= _MAX_ERROR else f'{text[:_MAX_ERROR]}...'
 
 
@@ -220,12 +220,12 @@ class _Writer:
         for server in observations:
             family = _family(server)
             if family not in self.unreachable:
-                name = _untrusted(server.name)
+                name = escaped(server.name)
                 addresses.setdefault(name, []).append(server.address)
             elif family not in families:
                 families.append(family)
         names = [
-            f'{name} ({_untrusted(", ".join(dict.fromkeys(found)))})'
+            f'{name} ({escaped(", ".join(dict.fromkeys(found)))})'
             for name, found in addresses.items()
         ]
         items = [
@@ -241,7 +241,7 @@ class _Writer:
 
     def ds(self, template, ds, **values):
         rdata = ds.rdata
-        text = f'the DS record {_untrusted(rdata.to_text())}'
+        text = f'the DS record {escaped(rdata.to_text())}'
         return self.write(
             template,
             **{
@@ -316,13 +316,13 @@ def _nameserver_details(writer, finding, details, observation):
         if detail.reason in (NOT_ON_ALL, ONLY_AT_PARENT, ONLY_IN_ZONE):
             yield writer.write(
                 texts.NAMESERVER_REASONS[detail.reason],
-                name=_untrusted(detail.name),
+                name=escaped(detail.name),
                 servers=detail.listed_by and writer.servers(detail.listed_by),
             )
         elif detail.server is None:
             yield writer.write(
                 _lookup(texts.NAMESERVER_REASONS, detail.reason),
-                name=_untrusted(detail.name),
+                name=escaped(detail.name),
                 error=_error(observation.nameserver_errors[detail.name]),
             )
         elif _family(detail.server) not in writer.unreachable:
@@ -377,7 +377,7 @@ def _signature_details(writer, details):
 
 def _provider_details(writer, details):
     for detail in details:
-        provider = _untrusted(detail.provider)
+        provider = escaped(detail.provider)
         if detail.error is None:
             yield writer.write(texts.PROVIDER_NOT_REPORTING, provider=provider)
         else:
@@ -397,7 +397,7 @@ def _provider_key_details(writer, details):
             _lookup(texts.PROVIDER_KEY_REASONS, reason),
             servers,
             keys=key_tag,
-            provider=provider and _untrusted(provider),
+            provider=provider and escaped(provider),
         )
 
 
@@ -405,12 +405,12 @@ def _details(writer, finding, facts):
     observation = facts.observation
     if finding.check == 'parent-ds':
         for ds in facts.ds or ():
-            yield _untrusted(ds.rdata.to_text())
+            yield escaped(ds.rdata.to_text())
     if finding.check == 'delegation':
         error = observation.not_delegated
         if error is not None and not error.exists:
             yield writer.write(
-                texts.NAME_DOESNT_EXIST, parent=_untrusted(error.parent)
+                texts.NAME_DOESNT_EXIST, parent=escaped(error.parent)
             )
         elif error is None and observation.delegation is None:
             yield writer.write(
@@ -548,7 +548,7 @@ def _first_ds(first_ds, facts):
         ),
         meaning=writer.write(meaning),
         records=tuple(
-            _untrusted(ds.rdata.to_text()) for ds in first_ds.candidates
+            escaped(ds.rdata.to_text()) for ds in first_ds.candidates
         ),
         details=tuple(dict.fromkeys(_blockers(writer, blockers))),
         notes=tuple(
@@ -576,7 +576,7 @@ def explain(evaluation):
     facts = evaluation.facts
     first_ds = evaluation.first_ds
     return Explanation(
-        zone=_untrusted(facts.observation.zone_name),
+        zone=escaped(facts.observation.zone_name),
         verdict=_verdict(evaluation.verdict, facts),
         findings=tuple(_finding(f, facts) for f in evaluation.findings),
         first_ds=None if first_ds is None else _first_ds(first_ds, facts),

@@ -46,7 +46,6 @@ from .checks import (
     SAME,
     SHA1_DIGEST,
     SHARED,
-    SHARED_UNSEEN,
     SIGNATURE_INVALID,
     SIGNATURE_NOT_CURRENT,
     SKIPPED,
@@ -297,7 +296,9 @@ VERDICTS = {
         UNVERIFIED,
         SHARED_DELEGATION,
     ): '[[validating]] accept the zone from every '
-    'nameserver that was checked, but the [[parent]] may list others.',
+    'nameserver that was checked. Nameservers of the [[parent]] serve this '
+    'zone too, so it couldn\'t be seen whether the [[parent]] lists others '
+    'for it. That\'s a limit of this check, not a sign of a problem.',
     (UNVERIFIED, KEYS_NOT_SHARED): '[[validating]] accept the zone from each '
     'nameserver on its own, but may reject it when they get answers from more '
     'than one of them.',
@@ -311,9 +312,9 @@ VERDICTS = {
 }
 
 _SHARED = (
-    'Some nameservers of the [[parent]] serve this zone too, and it isn\'t '
-    'known whether all of them do. Any others may list different nameservers '
-    'for it, which weren\'t checked.'
+    'Nameservers of the [[parent]] serve this zone too, so which nameservers '
+    'the [[parent]] lists for it couldn\'t be seen. That\'s a limit of this '
+    'check, not a sign of a problem.'
 )
 _FAMILY_LEFT_OUT = (
     'The nameservers\' {family} addresses weren\'t checked, because this '
@@ -466,15 +467,12 @@ FINDINGS = {
         'zone to work, set its nameservers at your registrar.',
     ),
     ('delegation', SHARED): (
-        'All nameservers of the [[parent]] that were found serve this zone '
-        'too, so no separate [[delegation]] was seen.',
-        'They answer with the zone\'s own [[ns]] instead.',
-    ),
-    ('delegation', SHARED_UNSEEN): (
-        'Some nameservers of the [[parent]] serve this zone too, so the '
+        'Nameservers of the [[parent]] serve this zone too, so the '
         '[[delegation]] couldn\'t be seen.',
-        'Those answer with the zone\'s own [[ns]] instead. Any others may list '
-        'different nameservers for the zone, which weren\'t checked.',
+        'They answer with the zone\'s own [[ns]] instead. That\'s common when a '
+        'zone is on the same nameservers as its [[parent]], and it isn\'t a '
+        'sign of a problem. It limits this check: if the [[parent]] lists '
+        'other nameservers for the zone, those weren\'t checked.',
     ),
     ('nameservers-answer', ADDRESSES_UNCHECKED): (
         'Every nameserver answered, but not at every address.',
@@ -698,23 +696,6 @@ NAME_DOESNT_EXIST = (
 NO_ROUTE_TO_FAMILY = (
     'None of the nameservers\' {family} addresses can be reached from this '
     'computer. It may have no {family} connection.'
-)
-#: When the delegation is shared, a nameserver of the parent's that may have
-#: another one.
-PARENT_NAMESERVER = (
-    'Nameserver {name} of the [[parent]] isn\'t known to serve the zone at '
-    'every address, or to list the same nameservers for the [[parent]] '
-    '({error}).'
-)
-#: When it is, but not that these are all of them.
-PARENT_DELEGATION = (
-    'The [[ns]] for the [[parent]] itself couldn\'t be looked up one level '
-    'above it, so it may have more nameservers than were found.'
-)
-#: When the server that answered isn't one of them.
-ANSWERED_BY = (
-    'The [[ns]] came from a server at {address}, which isn\'t one of the '
-    'nameservers that were checked. It may serve something else.'
 )
 
 #: What a DS record is, going by the keys that are served.

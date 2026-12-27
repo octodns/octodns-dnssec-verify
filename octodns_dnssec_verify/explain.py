@@ -14,7 +14,6 @@ from .checks import (
     NOT_ON_ALL,
     ONLY_AT_PARENT,
     ONLY_IN_ZONE,
-    SHARED_UNSEEN,
     WORKS_ON_SOME,
     DsDetail,
     KeyDetail,
@@ -319,12 +318,6 @@ def _nameserver_details(writer, finding, details, observation):
                 name=_untrusted(detail.name),
                 servers=detail.listed_by and writer.servers(detail.listed_by),
             )
-        elif finding.check == 'delegation':
-            yield writer.write(
-                texts.PARENT_NAMESERVER,
-                name=_untrusted(detail.name),
-                error=_error(observation.parent_errors[detail.name]),
-            )
         elif detail.server is None:
             yield writer.write(
                 _lookup(texts.NAMESERVER_REASONS, detail.reason),
@@ -397,13 +390,6 @@ def _details(writer, finding, facts):
                 texts.DELEGATION_ERROR,
                 error=_error(str(observation.delegation_error)),
             )
-    if finding.code == SHARED_UNSEEN:
-        delegation = observation.delegation
-        if not delegation.parent_delegated:
-            yield writer.write(texts.PARENT_DELEGATION)
-        address = delegation.answered_by
-        if address and address not in {s.address for s in observation.servers}:
-            yield writer.write(texts.ANSWERED_BY, address=_untrusted(address))
     # each check's details are all of one kind
     kind = type(finding.details[0]) if finding.details else None
     if kind is DsDetail:

@@ -3,6 +3,7 @@
 #
 
 import ast
+import errno
 import re
 from dataclasses import FrozenInstanceError, asdict, replace
 from importlib.util import find_spec
@@ -73,7 +74,7 @@ from octodns_dnssec_verify.observe import (
 
 GOLDEN = Path(__file__).parent / 'explanations'
 BOTH = answer('NS', (NS1.to_text(), NS2.to_text()), ())
-NO_ROUTE = '[Errno 101] Network is unreachable'
+NO_ROUTE = f'[Errno {errno.ENETUNREACH}] Network is unreachable'
 OUT_OF_TIME = 'the 60 seconds allowed for the zone ran out'
 OTHER_DS = f'12345 13 2 {"cd" * 32}'
 
@@ -195,16 +196,12 @@ class TestGolden(TestCase):
         )
 
     def test_unverified_shared(self):
-        delegation = Delegation(
-            PARENT, [NS1, NS2], {}, True, [NS1, NS3], False, ADDR1
-        )
         self.assert_golden(
             'unverified-shared',
             look_up(
                 ns1(),
                 ns2(),
-                delegation=delegation,
-                parent_errors={NS3: 'it doesn\'t serve the zone'},
+                delegation=Delegation(PARENT, [NS1, NS2], {}, True),
             ),
         )
 
@@ -880,42 +877,25 @@ class TestExplain(TestCase):
         self.assertEqual(('incomplete', 'shared-delegation'), found.reasons)
         self.assertIn('not every nameserver could be checked', found.summary)
         (line,) = found.details
-        self.assertIn('may list different nameservers', line)
+        self.assertIn('the parent zone lists for it couldn\'t be seen', line)
         found = explain(look_up(ns1(), parent_ds=(), **shared)).verdict
         self.assertEqual(1, len(found.details))
 
     def test_shared_delegation(self):
-        delegation = Delegation(
-            PARENT, [NS1], {}, True, [NS1, NS3], True, ADDR1
+        delegation = Delegation(PARENT, [NS1], {}, True)
+        found = look_up(
+            ns1(), delegation=delegation, parent_ds=(), candidates=(KSK_DS,)
         )
-        found = finding(look_up(ns1(), delegation=delegation), 'delegation')
-        self.assertIn('no separate delegation', found.summary)
-        self.assertEqual((), found.details)
-        found = finding(
-            look_up(
-                ns1(), delegation=delegation, parent_errors={NS3: 'no\nway.'}
-            ),
-            'delegation',
-        )
-        self.assertEqual(
-            (
-                'Nameserver ns3.signed.tests. of the parent zone isn\'t known '
-                'to serve the zone at every address, or to list the same '
-                'nameservers for the parent zone (no\\010way).',
-            ),
-            found.details,
-        )
-        # it's not about one of them
-        for other, expected in (
-            ({'parent_delegated': False}, 'may have more nameservers'),
-            ({'answered_by': ADDR2}, f'came from a server at {ADDR2}'),
-        ):
-            found = finding(
-                look_up(ns1(), delegation=delegation._replace(**other)),
-                'delegation',
-            )
-            (line,) = found.details
-            self.assertIn(expected, line)
+        text = finding(found, 'delegation')
+        self.assertEqual('info', text.status)
+        self.assertIn('couldn\'t be seen', text.summary)
+        self.assertIn('isn\'t a sign of a problem', text.meaning)
+        self.assertEqual((), text.details)
+        # it's the same in all of them
+        explained = explain(found)
+        self.assertIn('not a sign of a problem', explained.verdict.details[0])
+        self.assertEqual(explained.verdict.details, explained.first_ds.details)
+        self.assertFalse(explained.first_ds.go)
 
     def test_closest(self):
         # what's in the way is told of one DS record, others may have more

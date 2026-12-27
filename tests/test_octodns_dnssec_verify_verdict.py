@@ -393,22 +393,6 @@ class TestVerdict(TestCase):
         self.assert_verdict(
             PENDING, (SHARED_DELEGATION,), {'parent-ds', 'delegation'}, found
         )
-        # all of the parent's servers serve the zone too
-        covered = {
-            'delegation': Delegation(
-                PARENT, [NS1], {}, True, [NS1], True, server().address
-            )
-        }
-        found = look_up(server(), **covered)
-        self.assert_verdict(SECURE, (), {'chain'}, found)
-        found = look_up(server(), parent_ds=(), candidates=(KSK_DS,), **covered)
-        self.assert_verdict(PENDING, (), {'parent-ds'}, found)
-        self.assertTrue(found.first_ds.go)
-        # not all of them
-        found = look_up(server(), parent_errors={NS3: 'nope'}, **covered)
-        self.assert_verdict(
-            UNVERIFIED, (SHARED_DELEGATION,), {'delegation'}, found
-        )
 
     def test_family_unreachable(self):
         away = {'status': UNREACHABLE, 'no_route': True}
@@ -455,6 +439,65 @@ class TestVerdict(TestCase):
         self.assertEqual(
             (), look_up(parent_ds=(), candidates=(KSK_DS,)).first_ds.notes
         )
+        # whatever the status is
+        not_delegated = NotDelegatedError('nope', PARENT, True)
+        plain = (unsigned(), unsigned(name=NS2, address=ADDR2))
+        both = (server(), ns2())
+        for servers, kwargs, status, reasons in (
+            (both, {'parent_ds': None}, UNVERIFIED, (DS_UNKNOWN,)),
+            (
+                both,
+                {'delegation': None, 'delegation_error': Exception('nope')},
+                UNVERIFIED,
+                (DELEGATION_UNKNOWN,),
+            ),
+            (both, {'parent_ds': (WRONG_SHA256,)}, BROKEN, (FAILS_ON_ALL,)),
+            (
+                (server(), plain[1]),
+                {'parent_ds': (KSK_DS,)},
+                BROKEN,
+                (FAILS_ON_SOME,),
+            ),
+            (
+                both,
+                {'parent_ds': (KSK_DS, WRONG_SHA384)},
+                BROKEN,
+                (STRONGEST_FAILS,),
+            ),
+            (
+                both,
+                {'parent_ds': (SHA1_ALGORITHM_DS,)},
+                INSECURE,
+                (NO_USABLE_DS,),
+            ),
+            (plain, {'parent_ds': ()}, INSECURE, (NO_DS,)),
+            (
+                both,
+                {'delegation': None, 'delegation_error': not_delegated},
+                UNDELEGATED,
+                (DS_WITHOUT_DELEGATION,),
+            ),
+        ):
+            without = look_up(*servers, **kwargs).verdict
+            self.assertEqual(
+                (status, reasons), (without.status, without.reasons)
+            )
+            found = look_up(*servers, first, second, **kwargs).verdict
+            self.assertEqual(
+                (status, (*reasons, FAMILY_UNREACHABLE)),
+                (found.status, found.reasons),
+            )
+            # there's no such check without a delegation, there are no servers
+            # then unless they're made up like here
+            linked = {f.check for f in found.findings}
+            self.assertEqual(
+                status != UNVERIFIED or DS_UNKNOWN in reasons,
+                'nameservers-answer' in linked,
+            )
+            self.assertEqual(
+                {f.check for f in without.findings},
+                linked - {'nameservers-answer'},
+            )
         # a nameserver without another address
         found = look_up(server(), first, second)
         self.assert_verdict(
@@ -1391,8 +1434,7 @@ class TestAgainstOracle(TestCase):
         and what else there is, if anything:
 
         - missing, a nameserver without known addresses
-        - unseen, one that only the parent has, which wasn't seen
-        - shared, the parent's servers are the same ones
+        - shared, one that only the parent has, which wasn't seen
         - aside, IPv6 addresses that this host has no route to
         '''
         for names in combinations_with_replacement(servers, 2):
@@ -1401,7 +1443,7 @@ class TestAgainstOracle(TestCase):
                 yield names, False, None
             if len({*names}) == 1:
                 # whatever else there is, one is enough
-                for more in ('missing', 'unseen', 'shared', 'aside'):
+                for more in ('missing', 'shared', 'aside'):
                     yield names, True, more
 
     def test_grid(self):
@@ -1495,13 +1537,9 @@ class TestAgainstOracle(TestCase):
             if more == 'missing':
                 kwargs['nameserver_errors'] = {NS3: 'it has no addresses'}
                 real.append(servers['5'][0])
-            elif more == 'unseen':
+            elif more == 'shared':
                 kwargs['delegation'] = Delegation(PARENT, [NS1], {}, True)
                 real.append(servers['unsigned'][0])
-            elif more == 'shared':
-                kwargs['delegation'] = Delegation(
-                    PARENT, [NS1], {}, True, [NS1], True, observed[0].address
-                )
             elif more == 'aside':
                 # that verdict doesn't cover it
                 observed += (
@@ -1515,7 +1553,7 @@ class TestAgainstOracle(TestCase):
             # nothing keeps this from being told exactly
             exact = (
                 can_check_b
-                and more in (None, 'shared', 'aside')
+                and more in (None, 'aside')
                 and all(s.ns is not None for s in observed[:2])
                 and not {'many', 'many-by-z2'} & {*names}
             )
@@ -1540,11 +1578,11 @@ class TestAgainstOracle(TestCase):
             counts[verdict.status] += 1
             # some addresses were left out, that's never any different otherwise
             told = {*verdict.reasons} - {FAMILY_UNREACHABLE}
-            if FAMILY_UNREACHABLE in verdict.reasons:
-                self.assertEqual('aside', more, case)
-                counts[FAMILY_UNREACHABLE] += 1
-            elif more == 'aside' and verdict.status == SECURE:
-                self.fail(case)
+            left_out = bool(found.facts.set_aside)
+            self.assertEqual(
+                left_out, FAMILY_UNREACHABLE in verdict.reasons, case
+            )
+            counts[FAMILY_UNREACHABLE] += left_out
             for reason in {UNUSABLE_DS, KEYS_NOT_SHARED, SHARED_DELEGATION} & {
                 *verdict.reasons
             }:

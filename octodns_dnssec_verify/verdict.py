@@ -12,7 +12,7 @@ from .checks import (
     PROBLEM,
     SHA1_DIGEST,
     Finding,
-    _expires_soon,
+    expires_soon,
     matched_keys,
     run_checks,
 )
@@ -290,7 +290,7 @@ def _signature_blocker(signatures, keys, now, missing):
             UNVERIFIABLE: SIGNATURE_UNVERIFIABLE,
         }[result]
     if all(
-        _expires_soon(s, now)
+        expires_soon(s, now)
         for s in signatures
         if signed_by([s], keys) == VALID
     ):

@@ -751,7 +751,17 @@ def check_soa_signature(facts):
     return _check_signature(facts, 'soa-signature', dns.rdatatype.SOA)
 
 
-def _expires_soon(signature, now):
+def expires_soon(signature, now):
+    '''
+    :param signature: A signature that's current.
+    :type signature: Signature
+    :param now: The time to judge it at, seconds since the epoch.
+    :type now: int or float
+
+    :return: Whether it expires soon enough to be worth a warning, see
+             :data:`SIGNATURE_EXPIRY_WARNING`.
+    :rtype: bool
+    '''
     left = signature.expiration - now
     period = signature.expiration - signature.inception
     return left < SIGNATURE_EXPIRY_WARNING and left * 4 < period
@@ -797,7 +807,7 @@ def check_signature_validity(facts):
             best = max(
                 (s for s in valid if s.current), key=lambda s: s.expiration
             )
-            reason = EXPIRES_SOON if _expires_soon(best, now) else CURRENT
+            reason = EXPIRES_SOON if expires_soon(best, now) else CURRENT
             details.append(SignatureDetail(server, rdtype, best, reason))
             codes.add(reason)
             outside = [s for s in signatures if not s.current]

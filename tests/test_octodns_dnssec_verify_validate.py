@@ -28,6 +28,7 @@ from helpers import (
     colliding_keys,
     ds_for,
     lookalike_keys,
+    make_dnskey,
     make_key,
     rrset,
     sign,
@@ -591,10 +592,7 @@ class TestLimits(ValidateTestCase):
         # always the same key, the order that it and others are tried in
         # depends on it
         private = ec.derive_private_key(50387, ec.SECP256R1())
-        self.ksk = (
-            private,
-            dns.dnssec.make_dnskey(private.public_key(), 13, 257),
-        )
+        self.ksk = (private, make_dnskey(private))
         self.zsk = make_key(flags=256)
         self.ds = [ds_for(ZONE, self.ksk)]
         observed = signed_server((self.ksk, self.zsk), (self.ksk,), (self.zsk,))

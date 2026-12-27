@@ -16,6 +16,7 @@ import dns.rdatatype
 import dns.resolver
 import dns.rrset
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
+from cryptography.utils import CryptographyDeprecationWarning
 
 with warnings.catch_warnings():
     # it refers to deprecated parts of cryptography
@@ -246,6 +247,26 @@ _NEW_PRIVATE_KEY = {
 }
 
 
+@contextmanager
+def _without_dsa_warnings():
+    # dnspython before 2.4 looks at cryptography's deprecated DSA classes each
+    # time it makes a DNSKEY or signs, not only as it's imported. Nothing here
+    # uses DSA.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', CryptographyDeprecationWarning)
+        yield
+
+
+def make_dnskey(private_key, algorithm=13, flags=257):
+    '''
+    The DNSKEY rdata for a private key.
+    '''
+    with _without_dsa_warnings():
+        return dns.dnssec.make_dnskey(
+            private_key.public_key(), algorithm, flags
+        )
+
+
 def make_key(algorithm=13, flags=257):
     '''
     A new key pair, the private key and its DNSKEY rdata.
@@ -254,9 +275,7 @@ def make_key(algorithm=13, flags=257):
         private = _NEW_PRIVATE_KEY[algorithm]()
     else:
         private = rsa.generate_private_key(public_exponent=65537, key_size=1024)
-    return private, dns.dnssec.make_dnskey(
-        private.public_key(), algorithm, flags
-    )
+    return private, make_dnskey(private, algorithm, flags)
 
 
 def colliding_keys():
@@ -306,11 +325,12 @@ def sign(rrset_, key, inception, expiration):
     '''
     The text of the signature of an rrset by a key from :func:`make_key`.
     '''
-    return dns.dnssec.sign(
-        rrset_,
-        key[0],
-        rrset_.name,
-        key[1],
-        inception=inception,
-        expiration=expiration,
-    ).to_text()
+    with _without_dsa_warnings():
+        return dns.dnssec.sign(
+            rrset_,
+            key[0],
+            rrset_.name,
+            key[1],
+            inception=inception,
+            expiration=expiration,
+        ).to_text()

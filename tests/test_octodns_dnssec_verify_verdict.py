@@ -13,7 +13,14 @@ import dns.name
 from cryptography.hazmat.primitives.asymmetric import ec
 
 # this imports dns.dnssec too, without the warnings that it gives
-from helpers import DNSKEY_RRSIG_KSK, KSK_TEXT, SOA_RRSIG_ZSK, ds_for, make_key
+from helpers import (
+    DNSKEY_RRSIG_KSK,
+    KSK_TEXT,
+    SOA_RRSIG_ZSK,
+    ds_for,
+    make_dnskey,
+    make_key,
+)
 
 if find_spec('octodns.dnssec') is None:
     # script/coverage still fails without it, nothing here can go unnoticed
@@ -546,9 +553,7 @@ class TestAgainstOracle(TestCase):
         # the same ones each time
         def key(secret, flags=257):
             private = ec.derive_private_key(secret, ec.SECP256R1())
-            return private, dns.dnssec.make_dnskey(
-                private.public_key(), 13, flags
-            )
+            return private, make_dnskey(private, 13, flags)
 
         cls.a, cls.b, cls.z = key(50387), key(50388), key(50389, 256)
         private, rdata = key(50390)

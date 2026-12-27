@@ -81,11 +81,11 @@ STRONGEST_FAILS = 'strongest-fails'
 #: UNVERIFIED and PENDING, not every address of every nameserver is covered, see
 #: :attr:`~octodns_dnssec_verify.validate.ZoneFacts.complete`.
 INCOMPLETE = 'incomplete'
-#: UNVERIFIED and PENDING, some of the parent's servers serve the zone too and
-#: answered with its own NS records. It isn't known whether all of them do, so
-#: the parent may have others for it, see
-#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.delegation_unseen`. It
-#: also blocks a first DS record.
+#: UNVERIFIED and PENDING, the parent's servers serve the zone too and answered with
+#: its own NS records, so the nameservers and addresses that the parent has for
+#: it weren't seen, see
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.shared`. It also blocks
+#: a first DS record.
 SHARED_DELEGATION = 'shared-delegation'
 #: UNVERIFIED and PENDING, a server's SOA record isn't known to have a valid and
 #: current signature by a key that another one serves. Resolvers keep the DNSKEY
@@ -299,7 +299,7 @@ def _coverage_reasons(facts, pairs):
     # what the outcomes don't cover
     if not facts.complete:
         yield INCOMPLETE
-    if facts.observation.delegation_unseen:
+    if facts.observation.shared:
         yield SHARED_DELEGATION
     for _, _, reason in _keys_not_shared(pairs):
         yield reason
@@ -445,10 +445,10 @@ def _status(facts):
         return INSECURE, (NO_DS,)
     reasons = tuple(_unverified_reasons(facts))
     if reasons:
-        return UNVERIFIED, (*reasons, *_notes(facts))
+        return UNVERIFIED, reasons
     if any(ds.problem in _UNUSABLE_ALGORITHMS for ds in facts.ds):
-        return SECURE, (UNUSABLE_DS, *_notes(facts))
-    return SECURE, _notes(facts)
+        return SECURE, (UNUSABLE_DS,)
+    return SECURE, ()
 
 
 def judge(facts, findings):
@@ -474,12 +474,17 @@ def judge(facts, findings):
     closest = None
     if status == PENDING:
         ds, blockers = _closest_ds(facts)
-        reasons = (*_pending_reasons(facts, findings, blockers), *_notes(facts))
+        reasons = _pending_reasons(facts, findings, blockers)
         closest = ds if blockers else None
-    # each of them once, in order
-    reasons = tuple(dict.fromkeys(reasons))
+    # each of them once, in order, and last what makes no difference to any
+    # status
+    notes = _notes(facts)
+    reasons = tuple(dict.fromkeys((*reasons, *notes)))
     if status == BROKEN:
-        found = tuple(f for f in findings if f.status == PROBLEM)
+        ids = {check for note in notes for check in _REASON_CHECKS[note]}
+        found = tuple(
+            f for f in findings if f.status == PROBLEM or f.check in ids
+        )
     else:
         ids = {
             UNDELEGATED: {'delegation', 'parent-ds'},
@@ -580,7 +585,7 @@ def _blockers(trial):
         yield Blocker(DELEGATION_UNKNOWN)
     if not trial.complete:
         yield Blocker(INCOMPLETE)
-    if observation.delegation_unseen:
+    if observation.shared:
         yield Blocker(SHARED_DELEGATION)
     if not trial.ds:
         yield Blocker(NO_CANDIDATES)

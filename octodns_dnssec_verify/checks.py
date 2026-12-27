@@ -80,7 +80,6 @@ NOT_CURRENT = 'not-current'
 NOT_DELEGATED = 'not-delegated'
 SAME = 'same'
 SHARED = 'shared'
-SHARED_UNSEEN = 'shared-unseen'
 SOME_CURRENT = 'some-current'
 SOME_DONT_WORK = 'some-dont-work'
 SOME_FAILED = 'some-failed'
@@ -122,9 +121,7 @@ SIGNATURE_NOT_CURRENT = 'signature-not-current'
 SHA1_DIGEST = 'sha1-digest'
 #: A nameserver may have addresses that weren't asked, for a failed lookup, the
 #: number of nameservers or having none, see
-#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.nameserver_errors`. In
-#: ``delegation`` it's one of the parent's, see
-#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.parent_errors`.
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.nameserver_errors`.
 NAMESERVER_ERROR = 'nameserver-error'
 #: A nameserver is in the parent's delegation and no server's NS records.
 ONLY_AT_PARENT = 'only-at-parent'
@@ -499,10 +496,7 @@ def check_delegation(facts):
     ``delegation``, whether the parent's delegation and the zone's own NS
     records have the same nameservers: :data:`NOT_DELEGATED`,
     :data:`DS_WITHOUT_DELEGATION`, :data:`LOOKUP_FAILED`, :data:`SHARED` when
-    all of the parent's nameservers that were found serve the zone too,
-    :data:`SHARED_UNSEEN` when some do and there may be another delegation, see
-    :attr:`~octodns_dnssec_verify.observe.ZoneObservation.delegation_unseen`,
-    with those that aren't known to, :data:`NAMESERVER_ERROR`,
+    the parent's servers serve the zone too so the delegation can't be seen,
     :data:`NO_APEX_NS` when no server answered with NS records,
     :data:`MATCHES`, or :data:`MISMATCH` with the nameservers that aren't in
     all of them, :data:`ONLY_AT_PARENT`, :data:`ONLY_IN_ZONE` or
@@ -515,12 +509,6 @@ def check_delegation(facts):
         return Finding('delegation', INFO, NOT_DELEGATED)
     if observation.delegation is None:
         return Finding('delegation', SKIPPED, LOOKUP_FAILED)
-    if observation.delegation_unseen:
-        details = tuple(
-            NameserverDetail(name, NAMESERVER_ERROR)
-            for name in observation.parent_errors
-        )
-        return Finding('delegation', SKIPPED, SHARED_UNSEEN, details)
     if observation.shared:
         return Finding('delegation', INFO, SHARED)
     apex = [
@@ -559,8 +547,7 @@ def check_nameservers_answer(facts):
     :data:`FAMILY_UNREACHABLE` when that's only for this host having no route to
     the IPv6 ones, or the IPv4 ones, see
     :attr:`~octodns_dnssec_verify.observe.ZoneObservation.unreachable_family`,
-    or
-    :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
+    or :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
     their status, and the nameservers that may have others,
     :data:`NAMESERVER_ERROR`.
     '''

@@ -242,109 +242,11 @@ class TestFindDelegation(LookupTestCase):
             Delegation(
                 TESTS,
                 [dns.name.from_text(n) for n in ('ns.tests.', NS1)],
-                # from the root's referral
-                {dns.name.from_text('ns.tests.'): [TLD]},
+                {},
                 True,
-                [dns.name.from_text('ns.tests.')],
-                True,
-                TLD,
             ),
             found,
         )
-
-    def test_shared_parent_delegation(self):
-        # what the parent is delegated to, by both methods
-        ns, nsb = (dns.name.from_text(f'{n}.tests.') for n in ('ns', 'nsb'))
-        serves = {
-            (TLD, ZONE, 'NS'): {
-                'aa': True,
-                'answer': [rrset(ZONE, 'NS', 'ns.tests.')],
-            }
-        }
-        refers = {
-            (ROOT, 'tests.', 'NS'): dns_referral(
-                'tests.', ['ns.tests.'], {'ns.tests.': [TLD, '10.8.0.9']}
-            )
-        }
-        answers = {
-            ('tests.', 'NS'): ['ns.tests.', 'nsb.tests.'],
-            ('ns.tests.', 'A'): [TLD],
-            ('.', 'NS'): ['root.'],
-            ('root.', 'A'): [ROOT],
-        }
-
-        def find(replies, method='resolver', answers=answers):
-            with patch('random.shuffle'):
-                found, _, _, _ = self.run_with(
-                    lambda: find_delegation(ZONE, method),
-                    {**serves, **replies},
-                    answers,
-                )
-            self.assertTrue(found.shared)
-            self.assertEqual(TLD, found.answered_by)
-            return (
-                found.parent_nameservers,
-                found.glue,
-                found.parent_delegated,
-            )
-
-        glue = {ns: [TLD, '10.8.0.9']}
-        self.assertEqual(([ns], glue, True), find(refers, 'authoritative'))
-        # the resolver's as well as the referral's
-        self.assertEqual(([ns, nsb], glue, True), find(refers))
-        # it can't be found, or the parent's own parent serves it too
-        for reply in (
-            None,
-            {'aa': True, 'answer': [rrset('tests.', 'NS', 'ns.tests.')]},
-        ):
-            self.assertEqual(
-                ([ns, nsb], {}, False), find({(ROOT, 'tests.', 'NS'): reply})
-            )
-        # a server for the zone above it answers for both
-        above = {
-            (ROOT, name, 'NS'): {
-                'aa': True,
-                'answer': [rrset(name, 'NS', 'ns.tests.')],
-            }
-            for name in ('tests.', ZONE)
-        }
-        found, _, _, _ = self.run_with(
-            lambda: find_delegation(ZONE, 'authoritative'), above
-        )
-        self.assertEqual(
-            ([ns], {}, False, ROOT),
-            (
-                found.parent_nameservers,
-                found.glue,
-                found.parent_delegated,
-                found.answered_by,
-            ),
-        )
-
-    def test_shared_top_level(self):
-        # the root's servers are known, whatever the resolver says
-        answer = {'aa': True, 'answer': [rrset('tests.', 'NS', 'ns.tests.')]}
-        answers = {('.', 'NS'): ['root.'], ('root.', 'A'): [ROOT]}
-        for method, more in (('authoritative', []), ('resolver', ['root.'])):
-            found, _, _, _ = self.run_with(
-                lambda: find_delegation('tests.', method),
-                {(ROOT, 'tests.', 'NS'): answer},
-                answers,
-            )
-            self.assertTrue(found.parent_delegated)
-            self.assertEqual(
-                {dns.name.from_text(n) for n, *_ in ROOTS}
-                | {dns.name.from_text(n) for n in more},
-                {*found.parent_nameservers},
-            )
-            self.assertEqual(
-                [ROOT],
-                [
-                    a
-                    for a in found.glue[dns.name.from_text(ROOTS[0][0])]
-                    if a == ROOT
-                ],
-            )
 
     def test_unusable_responses(self):
         # one root server fails with authority, the next one's referral
@@ -729,8 +631,6 @@ class TestActualParent(LookupTestCase):
             {
                 ('b.a.tests.', 'NS'): ['ns.b.a.tests.'],
                 ('ns.b.a.tests.', 'A'): [b],
-                ('a.tests.', 'NS'): ['ns.tests.'],
-                ('ns.tests.', 'A'): [TLD],
             },
         )
         self.assertEqual(dns.name.from_text('b.a.tests.'), found.parent)
@@ -912,14 +812,7 @@ class TestResolverParentServers(LookupTestCase):
                 ('ns2.tests.', 'A'): dns.resolver.NoNameservers(),
             },
         )
-        parent, addresses, ns_names = found
-        self.assertEqual(
-            (TESTS, ['10.1.0.1', 'fd00::1:1']), (parent, addresses)
-        )
-        self.assertEqual(
-            [dns.name.from_text(f'ns{i}.tests.') for i in (1, 2, 3)],
-            sorted(ns_names),
-        )
+        self.assertEqual((TESTS, ['10.1.0.1', 'fd00::1:1']), found)
         self.assertEqual(
             [
                 'lookup: couldn\'t look up all of the addresses of ns2.tests.: '
@@ -933,9 +826,7 @@ class TestResolverParentServers(LookupTestCase):
             lambda: _resolver_parent_servers(NAME),
             answers={**RESOLVE, ('ns.tests.', 'AAAA'): dns.exception.Timeout()},
         )
-        self.assertEqual(
-            (TESTS, [TLD], [dns.name.from_text('ns.tests.')]), found
-        )
+        self.assertEqual((TESTS, [TLD]), found)
         self.assertEqual(1, len(logs))
         self.assertIn('all of the addresses of ns.tests.', logs[0])
 
@@ -964,18 +855,14 @@ class TestResolverParentServers(LookupTestCase):
             lambda: _resolver_parent_servers(dns.name.from_text(name)),
             answers=answers,
         )
-        self.assertEqual(
-            (TESTS, [TLD], [dns.name.from_text('ns.tests.')]), found
-        )
+        self.assertEqual((TESTS, [TLD]), found)
 
         # the case of the name in the answer doesn't matter
         found, _, _, _ = self.run_with(
             lambda: _resolver_parent_servers(dns.name.from_text('Leaf.TESTS.')),
             answers=answers,
         )
-        self.assertEqual(
-            (TESTS, [TLD], [dns.name.from_text('ns.tests.')]), found
-        )
+        self.assertEqual((TESTS, [TLD]), found)
 
     def test_fails(self):
         # the resolver fails, that isn't the same as not finding NS records

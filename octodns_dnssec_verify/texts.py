@@ -372,8 +372,13 @@ EITHER = {
         'answers from another.',
     ),
     'keys_only_ask': (
-        'When [[validating]] only ask one nameserver',
-        'When [[validating]] only ask one address of a nameserver',
+        'When [[validating]] only ask one nameserver, they accept the zone '
+        '<<from every checked>>',
+        'When [[validating]] only ask one address of a nameserver, they accept '
+        'the zone',
+        # some addresses are left out
+        'When [[validating]] only ask one address of a nameserver, they accept '
+        'the zone <<from every checked>>',
     ),
     'keys_served': (
         'The [[dnskeys]] aren\'t the same <<on every signed>>.',
@@ -421,13 +426,23 @@ EITHER = {
         'P-256).',
     ),
     'use_sha256': ('', ' Use one with SHA-256 (digest type 2) instead.'),
-    # The first when it isn't known of any server whether it serves the zone
-    # signed, the second when none does, the third when some does.
+    # The first when no server is known to serve DNSKEY records and one that it
+    # isn't known of may, the second when none does, the third when one does.
     'provider_shows': (
         'No [[ds]] was given to check, and it isn\'t known whether the zone is '
         '[[signed]].',
         'Your DNS provider shows the [[ds]] once it signs the zone.',
         'No [[ds]] was given to check. Your DNS provider shows it.',
+    ),
+    # for records without a signature that's valid now: whether the ones that
+    # they have expired, aren't valid yet, or some are something else. The first
+    # is for when there are none, or that isn't known.
+    'signature_valid': (
+        'Not every [[signature]] that a [[ds]] would depend on is known to be '
+        'valid now and for a while.',
+        'A [[signature]] that a [[ds]] would depend on has expired.',
+        'A [[signature]] that a [[ds]] would depend on isn\'t valid yet.',
+        'A [[signature]] that a [[ds]] would depend on isn\'t valid now.',
     ),
     # that the delegation can't be seen is all that's in the way
     'nothing_else': ('', 'Nothing else was found in the way. '),
@@ -438,6 +453,8 @@ EITHER = {
 REJECT_THERE = (
     '[[validating]] treat the zone as [[bogus]] when they ask <<listed>>.'
 )
+#: Where that depends on which DS records they use.
+REJECT_BY_DS = f'{REJECT_THERE}<<digest_unchecked>>'
 ACCEPT_CHECKED = '[[validating]] accept the zone <<from every checked>>'
 REJECT_CHECKED = (
     '[[validating]] reject the zone\'s answers <<from every checked>>'
@@ -490,8 +507,10 @@ VERDICTS = {
     '[[parent]] serve this zone too, so it couldn\'t be seen whether the '
     '[[parent]] lists others for the zone. That\'s a limit of this check, not a sign '
     'of a problem.',
-    (UNVERIFIED, KEYS_NOT_SHARED): '<<keys_only_ask>>, they '
-    'accept the zone <<from every checked>>. They may reject it when they get '
+    (
+        UNVERIFIED,
+        KEYS_NOT_SHARED,
+    ): '<<keys_only_ask>>. They may reject it when they get '
     'answers from more than one.',
     (PENDING, None): '<<zone_is_signed>>, but the [[parent]] has no [[ds]] for '
     'the zone, so resolvers don\'t check the [[signatures]].',
@@ -548,8 +567,7 @@ VERDICT_REASONS = {
     'nameservers-signed': '<<one_unsigned>>',
     'signature-algorithm': 'Some records are only [[signed]] with an '
     '[[algorithm]] that up-to-date resolvers don\'t use.',
-    'signature-validity': 'Not every [[signature]] that a [[ds]] would depend '
-    'on is known to be valid now and for a while.',
+    'signature-validity': '<<signature_valid>>',
 }
 
 #: When it isn't known whether resolvers look at this at all.
@@ -750,7 +768,7 @@ FINDINGS = {
     ('chain', FAILS): (
         'The [[chain]] from the [[parent]] to the zone is broken on at least '
         'one nameserver.',
-        f'{REJECT_THERE}<<digest_unchecked>>',
+        REJECT_BY_DS,
     ),
     ('chain', FAILS_STRONGEST): (
         'The [[chain]] from the [[parent]] to the zone is broken for some '
@@ -784,7 +802,7 @@ FINDINGS = {
         'At least one nameserver has no correct [[signature]] over the '
         'zone\'s [[dnskeys]] by a key that resolvers accept for this.',
         _by_check(
-            f'{REJECT_THERE}<<digest_unchecked>>',
+            REJECT_BY_DS,
             'If the zone\'s keys just changed, this can pass by itself. If it '
             'doesn\'t, contact your DNS provider.',
         ),
@@ -859,7 +877,7 @@ FINDINGS = {
         'At least one nameserver has records without a [[signature]] that\'s '
         'valid now by a key that resolvers accept for this.',
         _by_check(
-            REJECT_THERE,
+            REJECT_BY_DS,
             'Make sure that this computer\'s clock is right first. DNS '
             'providers normally renew signatures before they expire, so if it '
             'is, contact yours.',

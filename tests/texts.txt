@@ -215,9 +215,11 @@ EITHER[keys_not_shared][0]
 EITHER[keys_not_shared][1]
     'Not every address is known to serve the keys that the others sign with. Resolvers may keep the keys from one address and use them for answers from another.'
 EITHER[keys_only_ask][0]
-    'When [[validating]] only ask one nameserver'
+    'When [[validating]] only ask one nameserver, they accept the zone <<from every checked>>'
 EITHER[keys_only_ask][1]
-    'When [[validating]] only ask one address of a nameserver'
+    'When [[validating]] only ask one address of a nameserver, they accept the zone'
+EITHER[keys_only_ask][2]
+    'When [[validating]] only ask one address of a nameserver, they accept the zone <<from every checked>>'
 EITHER[keys_served][0]
     "The [[dnskeys]] aren't the same <<on every signed>>."
 EITHER[keys_served][1]
@@ -264,6 +266,14 @@ EITHER[provider_shows][1]
     'Your DNS provider shows the [[ds]] once it signs the zone.'
 EITHER[provider_shows][2]
     'No [[ds]] was given to check. Your DNS provider shows it.'
+EITHER[signature_valid][0]
+    'Not every [[signature]] that a [[ds]] would depend on is known to be valid now and for a while.'
+EITHER[signature_valid][1]
+    'A [[signature]] that a [[ds]] would depend on has expired.'
+EITHER[signature_valid][2]
+    "A [[signature]] that a [[ds]] would depend on isn't valid yet."
+EITHER[signature_valid][3]
+    "A [[signature]] that a [[ds]] would depend on isn't valid now."
 EITHER[nothing_else][0]
     ''
 EITHER[nothing_else][1]
@@ -299,7 +309,7 @@ VERDICTS[('unverified', 'incomplete')]
 VERDICTS[('unverified', 'shared-delegation')]
     "[[validating]] accept the zone <<from every checked>>. Nameservers of the [[parent]] serve this zone too, so it couldn't be seen whether the [[parent]] lists others for the zone. That's a limit of this check, not a sign of a problem."
 VERDICTS[('unverified', 'keys-not-shared')]
-    '<<keys_only_ask>>, they accept the zone <<from every checked>>. They may reject it when they get answers from more than one.'
+    '<<keys_only_ask>>. They may reject it when they get answers from more than one.'
 VERDICTS[('pending', None)]
     "<<zone_is_signed>>, but the [[parent]] has no [[ds]] for the zone, so resolvers don't check the [[signatures]]."
 VERDICTS[('insecure', 'no-ds')]
@@ -339,7 +349,7 @@ VERDICT_REASONS[nameservers-signed]
 VERDICT_REASONS[signature-algorithm]
     "Some records are only [[signed]] with an [[algorithm]] that up-to-date resolvers don't use."
 VERDICT_REASONS[signature-validity]
-    'Not every [[signature]] that a [[ds]] would depend on is known to be valid now and for a while.'
+    '<<signature_valid>>'
 FINDINGS[('parent-ds', 'found')][0]
     'The [[parent]] has {count} for the zone.'
 FINDINGS[('parent-ds', 'found')][1]
@@ -563,7 +573,7 @@ FINDINGS[('signature-validity', 'leftover')][1]
 FINDINGS[('signature-validity', 'not-current')][0]
     "At least one nameserver has records without a [[signature]] that's valid now by a key that resolvers accept for this."
 FINDINGS[('signature-validity', 'not-current')][1][problem]
-    "[[validating]] treat the zone as [[bogus]] when they ask <<listed>>. Make sure that this computer's clock is right first. DNS providers normally renew signatures before they expire, so if it is, contact yours."
+    "[[validating]] treat the zone as [[bogus]] when they ask <<listed>>.<<digest_unchecked>> Make sure that this computer's clock is right first. DNS providers normally renew signatures before they expire, so if it is, contact yours."
 FINDINGS[('signature-validity', 'not-current')][1][warning]
     "<<no_check>> Make sure that this computer's clock is right first. DNS providers normally renew signatures before they expire, so if it is, contact yours."
 FINDINGS[('signature-validity', 'not-current')][1][unknown]

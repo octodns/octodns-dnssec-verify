@@ -4,19 +4,25 @@
 #
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import dns.rdatatype
 
 from . import texts
 from .checks import (
+    CURRENT,
     DIGEST_MISMATCH,
+    EXPIRED,
+    EXPIRES_SOON,
+    FAMILY_UNREACHABLE,
     KEY_MISMATCH,
     NO_DNSKEY,
     NO_SEP,
     NONE_ANSWERED,
+    NOT_CURRENT,
     NOT_ON_ALL,
+    NOT_YET_VALID,
     ONLY_AT_PARENT,
     ONLY_IN_ZONE,
     SOME_DONT_WORK,
@@ -50,9 +56,9 @@ from .verdict import (
     KEYS_NOT_SHARED,
     NO_CANDIDATES,
     NOT_DELEGATED,
+    PENDING,
     SHARED_DELEGATION,
-    _closest_ds,
-    _pending_reasons,
+    evaluate,
 )
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
@@ -64,8 +70,9 @@ _MAY_WORK = {NOT_CHECKED, UNVERIFIABLE}
 # what's up with signatures on a server that validators reject for it
 _NOT_SIGNED = {FORBIDDEN_ALGORITHM, INVALID, NO_KEY, UNSUPPORTED_ALGORITHM}
 # what verdict has as a reason for a DS record that isn't one of its own, the
-# blockers of the zone have it already
+# blockers or the notes of the zone have it already
 _OF_ZONE = {
+    FAMILY_UNREACHABLE,
     DELEGATION_UNKNOWN,
     INCOMPLETE,
     NOT_DELEGATED,
@@ -305,13 +312,24 @@ def _either(facts):
     signed = [s for s in facts.servers if s.signed]
     checked = [s for s in facts.servers if s.signed is not None]
     keys_differ = _differs(signed, lambda s: frozenset(s.keys))
+    no_keys = all(s.dnskey is not None and not s.dnskey.rrset for s in unsigned)
+    scopes = _scopes(facts)
+    if any(
+        s.observation.dnskey and s.observation.dnskey.rrset
+        for s in facts.servers
+    ):
+        provider_shows = 2
+    else:
+        # none that isn't known of may be signed
+        provider_shows = int(
+            bool(unsigned) and no_keys and scopes['unsigned'] in (0, 1)
+        )
     return {
-        'as_meant': all(
-            s.dnskey is not None and not s.dnskey.rrset for s in unsigned
-        ),
+        'as_meant': no_keys,
         'digest_unchecked': bool(of_ds) and UNKNOWN_DIGEST_TYPE in problems,
         'keys_not_shared': keys_differ,
-        'keys_only_ask': keys_differ,
+        # with one nameserver there's no other one to speak of
+        'keys_only_ask': keys_differ and (1 if scopes['checked'] == 0 else 2),
         'keys_served': keys_differ,
         'no_check': FORBIDDEN_ALGORITHM in problems,
         'not_on_all': _differs(
@@ -319,7 +337,7 @@ def _either(facts):
             lambda s: frozenset(map(str, s.observation.ns.rrset or ())),
         ),
         'one_unsigned': _differs(checked, lambda s: s.signed),
-        'provider_shows': 2 if signed else bool(unsigned),
+        'provider_shows': provider_shows,
         'use_13': facts.ds == (),
         'use_sha256': facts.ds is not None,
     }
@@ -375,6 +393,10 @@ class _Writer:
         template = _WORDS_RE.sub(by_facts, template)
         template = _EACH_RE.sub(each, template)
         return _TERM_RE.sub(term, template).format(**values)
+
+    def is_so(self, name):
+        # which of the words in texts.EITHER it is
+        return self._either[name]
 
     def all_known(self, scope):
         # that there are no others that it isn't known of, nor any left out
@@ -751,8 +773,30 @@ def _closest(ds):
     }
 
 
-def _verdict(verdict, facts):
-    writer = _Writer(facts)
+def _not_valid(findings):
+    # What's known of records without a signature that's valid now, see
+    # signature_valid in texts.EITHER.
+    reasons = set()
+    for finding in findings:
+        if finding.code != NOT_CURRENT:
+            continue
+        for _, details in _grouped(
+            ((id(d.server), d.rdtype), d) for d in finding.details
+        ):
+            found = {d.reason for d in details}
+            # others that aren't valid do no harm next to one that is
+            if not found & {CURRENT, EXPIRES_SOON}:
+                reasons |= found
+    if not reasons:
+        return 0
+    return {EXPIRED: 1, NOT_YET_VALID: 2}.get(
+        next(iter(reasons)) if len(reasons) == 1 else None, 3
+    )
+
+
+def _verdict(evaluation):
+    verdict, facts = evaluation.verdict, evaluation.facts
+    writer = _Writer(facts, signature_valid=_not_valid(evaluation.findings))
     reasons = verdict.reasons
     first = (verdict.status, *reasons[:1])
     if first in texts.VERDICTS:
@@ -819,41 +863,49 @@ def _blockers(writer, blockers):
             yield writer.ds(template, ds, **values)
 
 
-def _any_ds_needs(writer, facts, findings, reasons):
-    # What's in the way when there's no DS record to look at: what is for the
-    # one that has the least, among those for the keys that the zone has. When
-    # there's nothing it depends on which one is published.
-    # the zone is looked at as if the parent is known to have none
-    ds, blockers = _closest_ds(replace(facts, ds=()))
-    found = dict.fromkeys(_pending_reasons(facts, findings, blockers))
-    for reason in found:
+def _any_ds_needs(writer, evaluation, reasons):
+    # What's in the way when there's no DS record to look at: what the verdict
+    # has against the one that's closest. When there's nothing it depends on
+    # which one is published.
+    verdict, facts = evaluation.verdict, evaluation.facts
+    if facts.ds is None:
+        # it isn't about that then, but it would be if the parent has none
+        verdict = evaluate(facts.observation, (), facts.now).verdict
+    if verdict.status != PENDING:
+        return
+    for reason in verdict.reasons:
         if reason not in reasons | _OF_ZONE:
             yield writer.write(
-                _lookup(texts.VERDICT_REASONS, reason), **_closest(ds)
+                _lookup(texts.VERDICT_REASONS, reason),
+                **_closest(verdict.closest),
             )
 
 
-def _first_ds(first_ds, facts, findings):
+def _first_ds(evaluation):
+    first_ds, facts = evaluation.first_ds, evaluation.facts
     blockers = first_ds.blockers
     if facts.observation.delegation is None:
         # that goes without saying
         blockers = [b for b in blockers if b.reason != INCOMPLETE]
     reasons = {b.reason for b in blockers}
-    writer = _Writer(facts, nothing_else=reasons == {SHARED_DELEGATION})
+    writer = _Writer(
+        facts,
+        nothing_else=reasons == {SHARED_DELEGATION},
+        signature_valid=_not_valid(evaluation.findings),
+    )
     details = list(_blockers(writer, blockers))
     needs = []
     if not first_ds.candidates:
-        needs += _any_ds_needs(writer, facts, findings, reasons)
+        needs += _any_ds_needs(writer, evaluation, reasons)
     # that nothing was found that has to be put right
     unknown = not needs and reasons <= {
         DS_UNKNOWN,
         NO_CANDIDATES,
         SHARED_DELEGATION,
     }
-    signed = {server.signed for server in facts.servers}
     if first_ds.go:
         summary, meaning = texts.FIRST_DS_GO
-    elif not first_ds.candidates and False in signed and True not in signed:
+    elif not first_ds.candidates and writer.is_so('provider_shows') == 1:
         summary, meaning = texts.FIRST_DS_UNSIGNED
     elif unknown and SHARED_DELEGATION in reasons:
         summary, meaning = texts.FIRST_DS_SHARED
@@ -895,15 +947,12 @@ def explain(evaluation):
     :rtype: Explanation
     '''
     facts = evaluation.facts
-    first_ds = evaluation.first_ds
     return Explanation(
         zone=_name(facts.observation.zone_name),
-        verdict=_verdict(evaluation.verdict, facts),
+        verdict=_verdict(evaluation),
         findings=tuple(_finding(f, facts) for f in evaluation.findings),
         first_ds=(
-            None
-            if first_ds is None
-            else _first_ds(first_ds, facts, evaluation.findings)
+            None if evaluation.first_ds is None else _first_ds(evaluation)
         ),
     )
 

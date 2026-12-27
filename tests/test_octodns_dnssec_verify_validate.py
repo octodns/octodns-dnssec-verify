@@ -2,6 +2,7 @@
 #
 #
 
+import struct
 import subprocess
 import sys
 from base64 import b64encode
@@ -28,6 +29,8 @@ from helpers import (
     ds_for,
     lookalike_keys,
     make_key,
+    rrset,
+    sign,
 )
 
 if find_spec('octodns.dnssec') is None:
@@ -295,6 +298,31 @@ class TestKeys(ValidateTestCase):
                     )
                     self.assert_chain((FAILS, DNSKEY_SIGNATURE), facts)
 
+    def test_struct_error(self):
+        # what dnspython before 2.9 gives for a cut off RSA key
+        with patch('dns.dnssec.validate_rrsig', side_effect=struct.error('')):
+            facts = self.validate(server(), [KSK_DS])
+        self.assertEqual(
+            {INVALID}, {s.result for s in facts.servers[0].dnskey_signatures}
+        )
+        self.assert_chain((FAILS, DNSKEY_SIGNATURE), facts)
+
+    def test_ecdsa_length(self):
+        # the DS matches a key with something after it and dnspython would
+        # use the key without that
+        for algorithm in (13, 14):
+            private, rdata = make_key(algorithm)
+            for extra in (0, 1, 32):
+                key = (private, rdata.replace(key=rdata.key + b'\0' * extra))
+                facts = self.validate(
+                    signed_server((key,), (key,), (key,)), [ds_for(ZONE, key)]
+                )
+                self.assertEqual(1, len(facts.ds[0].matches))
+                self.assertIsNone(facts.servers[0].keys[0].problem)
+                self.assert_chain(
+                    (FAILS, DNSKEY_SIGNATURE) if extra else (VALIDATES,), facts
+                )
+
 
 class TestSignatures(ValidateTestCase):
     def test_validity(self):
@@ -312,6 +340,86 @@ class TestSignatures(ValidateTestCase):
                 self.assertEqual(VALID, signature.result)
             self.assert_chain(
                 (VALIDATES,) if current else (FAILS, DNSKEY_SIGNATURE), facts
+            )
+
+    def test_serial_time(self):
+        # inception and expiration are serial numbers, 2^31 seconds apart they
+        # have no order
+        key = make_key()
+        dnskeys = (key[1].to_text(),)
+
+        def signed(period):
+            return server(
+                dnskeys=dnskeys,
+                dnskey_rrsigs=(
+                    sign(
+                        rrset(ZONE, 'DNSKEY', *dnskeys),
+                        key,
+                        INCEPTION,
+                        INCEPTION + period,
+                    ),
+                ),
+                soa_rrsigs=(
+                    sign(
+                        rrset(ZONE, 'SOA', SIGNED_SOA),
+                        key,
+                        INCEPTION,
+                        INCEPTION + period,
+                    ),
+                ),
+            )
+
+        for period, current in (
+            (2**31 - 1, True),
+            (2**31, False),
+            (2**31 + 99, False),
+            (2**32 - 1 - INCEPTION, False),
+        ):
+            facts = self.validate(signed(period), [ds_for(ZONE, key)])
+            self.assertEqual(
+                current, facts.servers[0].dnskey_signatures[0].current
+            )
+            self.assert_chain(
+                (VALIDATES,) if current else (FAILS, DNSKEY_SIGNATURE), facts
+            )
+
+    def test_wildcard_labels(self):
+        # signatures that are good for *.tests. and *., which these names
+        # would come from by their labels field. Made by hand, as not every
+        # dnspython version can sign for a wildcard. An Ed25519 signature is
+        # just over the data.
+        key = make_key(15)
+        dnskeys = (key[1].to_text(),)
+
+        def signature(labels, owner, rdtype, value):
+            rrset_ = rrset(ZONE, rdtype, value)
+            rrsig = dns.rdata.from_text(
+                'IN', 'RRSIG', sign(rrset_, key, INCEPTION, EXPIRATION)
+            ).replace(labels=labels)
+            rdata = rrset_[0].to_digestable()
+            # RFC 4034 section 3.1.8.1
+            data = (
+                rrsig.replace(signature=b'').to_digestable()
+                + dns.name.from_text(owner).to_wire()
+                + struct.pack('!HHIH', rrset_.rdtype, 1, 3600, len(rdata))
+                + rdata
+            )
+            return rrsig.replace(signature=key[0].sign(data)).to_text()
+
+        for labels, owner in ((2, ZONE), (1, '*.tests.'), (0, '*.')):
+            facts = self.validate(
+                server(
+                    dnskeys=dnskeys,
+                    dnskey_rrsigs=(
+                        signature(labels, owner, 'DNSKEY', *dnskeys),
+                    ),
+                    soa_rrsigs=(signature(labels, owner, 'SOA', SIGNED_SOA),),
+                ),
+                [ds_for(ZONE, key)],
+            )
+            self.assert_chain(
+                (VALIDATES,) if labels == 2 else (FAILS, DNSKEY_SIGNATURE),
+                facts,
             )
 
     def test_invalid(self):
@@ -547,18 +655,41 @@ class TestLimits(ValidateTestCase):
         self.assertTrue(signature.limited)
         self.assertEqual(NOT_CHECKED, signature.result)
         self.assert_chain((UNKNOWN, CHECK_LIMIT), facts)
-        # one that did check out is enough whatever the others are
+        # nor when that one is checked, others may start with the rest
         facts = self.validate(self.server(reversed(rrsigs)), self.ds)
-        self.assert_chain((VALIDATES,), facts)
+        self.assertEqual(VALID, facts.servers[0].soa_signatures[0].result)
+        self.assert_chain((UNKNOWN, CHECK_LIMIT), facts)
+        # the same for the DNSKEY records
+        facts = self.validate(
+            self.server(
+                [self.good],
+                dnskey_rrsigs=(
+                    self.dnskey_rrsig,
+                    *self.bad(self.dnskey_rrsig, MAX_SIGNATURES),
+                ),
+            ),
+            self.ds,
+        )
+        self.assertEqual(VALID, facts.servers[0].dnskey_signatures[0].result)
+        self.assert_chain((UNKNOWN, CHECK_LIMIT), facts)
 
     def test_dont_count(self):
-        # expired ones come last, those by no usable key don't take a check
-        for others in (
-            list(self.bad(self.good, MAX_SIGNATURES + 1, '20260102000000')),
-            list(self.bad(f'SOA {DSA_RRSIG}', MAX_SIGNATURES + 1)),
+        # those by no usable key don't take a check
+        others = self.bad(f'SOA {DSA_RRSIG}', MAX_SIGNATURES + 1)
+        facts = self.validate(self.server([*others, self.good]), self.ds)
+        self.assert_chain((VALIDATES,), facts)
+
+    def test_expired_last(self):
+        # the current one is checked first, not that it's enough when others
+        # weren't
+        for count, expected in (
+            (MAX_SIGNATURES - 1, (VALIDATES,)),
+            (MAX_SIGNATURES, (UNKNOWN, CHECK_LIMIT)),
         ):
+            others = self.bad(self.good, count, '20260102000000')
             facts = self.validate(self.server([*others, self.good]), self.ds)
-            self.assert_chain((VALIDATES,), facts)
+            self.assertEqual(VALID, facts.servers[0].soa_signatures[0].result)
+            self.assert_chain(expected, facts)
 
     def test_expired_not_checked(self):
         # all of them expired, that's a failure whether they check out or not
@@ -589,9 +720,7 @@ class TestLimits(ValidateTestCase):
             self.assertEqual(
                 VALID if signer_tried else NOT_CHECKED, signature.result
             )
-            self.assert_chain(
-                (VALIDATES,) if signer_tried else (UNKNOWN, CHECK_LIMIT), facts
-            )
+            self.assert_chain((UNKNOWN, CHECK_LIMIT), facts)
 
             # a DS for one that was tried, it isn't by that so it fails
             # whatever the ones that weren't are, and one for one of those
@@ -691,11 +820,20 @@ class TestDs(ValidateTestCase):
         # not when they'd disregard it for its algorithm
         facts = self.validate(server(), [f'1234 5 3 {"ab" * 32}'])
         self.assert_chain((INSECURE, NO_USABLE_DS), facts)
-        # it's judged on the ones that can be
-        facts = self.validate(server(), [GOST_DS, KSK_DS])
+        # next to ones that can be, validators that only use the strongest
+        # may go by this one
+        sha1_ds = ds_for(ZONE, fixed(KSK_TEXT), 1)
+        for ds, any_digest, strongest_digest in (
+            (KSK_DS, (VALIDATES,), (UNKNOWN, DS_DIGEST_TYPE)),
+            (sha1_ds, (VALIDATES,), (UNKNOWN, DS_DIGEST_TYPE)),
+            (WRONG_SHA256, (FAILS, NO_MATCHING_KEY), (FAILS, NO_MATCHING_KEY)),
+        ):
+            for parent_ds in ([GOST_DS, ds], [ds, GOST_DS]):
+                facts = self.validate(server(), parent_ds)
+                self.assert_chains(any_digest, strongest_digest, facts)
+        # they don't when they'd disregard it for its algorithm
+        facts = self.validate(server(), [f'1234 5 3 {"ab" * 32}', KSK_DS])
         self.assert_chain((VALIDATES,), facts)
-        facts = self.validate(server(), [GOST_DS, WRONG_SHA256])
-        self.assert_chain((FAILS, NO_MATCHING_KEY), facts)
 
     def test_sha1_digest(self):
         # a right SHA-1 one can't make up for a wrong SHA-256 one
@@ -859,6 +997,21 @@ class TestServers(ValidateTestCase):
             facts = self.validate(server(), [KSK_DS], **kwargs)
             self.assertEqual(VALIDATES, facts.any_digest)
             self.assertFalse(facts.complete)
+
+    def test_ns_not_answered(self):
+        # the rest was, but there may be nameservers only it would have shown
+        good = server(name=NS2, address=ADDR2)
+        for in_parent in (True, False):
+            observed = server(ns=None, status=NO_ANSWER, in_parent=in_parent)
+            for servers in ((observed,), (good, observed)):
+                facts = self.validate(servers, [KSK_DS])
+                self.assertEqual(VALIDATES, facts.any_digest)
+                self.assertEqual(Chain(VALIDATES), facts.servers[-1].any_digest)
+                self.assertEqual((), facts.unchecked)
+                self.assertFalse(facts.complete)
+        # saying that there are none is an answer
+        facts = self.validate(server(ns=Answer()), [KSK_DS])
+        self.assertTrue(facts.complete)
 
     def test_worst(self):
         ksk, zsk = make_key(), make_key(flags=256)

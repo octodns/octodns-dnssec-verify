@@ -92,6 +92,7 @@ from octodns_dnssec_verify.checks import (
     ONLY_AT_PARENT,
     ONLY_IN_ZONE,
     PASSED,
+    PERIOD_TOO_LONG,
     PROBLEM,
     SAME,
     SHA1_DIGEST,
@@ -123,6 +124,7 @@ from octodns_dnssec_verify.observe import (
 )
 from octodns_dnssec_verify.validate import (
     BAD_PROTOCOL,
+    CHECK_LIMIT,
     DNSKEY_SIGNATURE,
     DS_DIGEST_TYPE,
     EMPTY_KEY,
@@ -324,6 +326,7 @@ class TestAll(ChecksTestCase):
             (OTHER_DS,),
             (GOST_DS,),
             (GOST_DS, OTHER_DS),
+            (GOST_DS, ds_for(ZONE, a)),
         )
         problems = 0
         for pair, parent_ds in product(
@@ -641,6 +644,31 @@ class TestChain(ChecksTestCase):
             SKIPPED, CANT_TELL, found['chain'], [DS_DIGEST_TYPE]
         )
 
+    def test_validates_for_some(self):
+        # those that use any digest type validate it, for those that only use
+        # the strongest it isn't known
+        found, facts = self.run_checks(good(), parent_ds=(KSK_DS, GOST_DS))
+        self.assertEqual(VALIDATES, facts.any_digest)
+        self.assert_finding(
+            SKIPPED, CANT_TELL, found['chain'], [DS_DIGEST_TYPE]
+        )
+        self.assert_finding(
+            WARNING,
+            SOME_DONT_WORK,
+            found['parent-ds-keys'],
+            [WORKS, UNKNOWN_DIGEST_TYPE],
+        )
+
+    def test_limit(self):
+        # the ones that were checked are fine, there are too many others
+        bad = tuple(
+            SOA_RRSIG_ZSK.replace('XYjGHIp2', f'XYjGHI{i:02d}')
+            for i in range(MAX_SIGNATURES)
+        )
+        found, _ = self.run_checks(good(soa_rrsigs=(SOA_RRSIG_ZSK, *bad)))
+        self.assert_finding(SKIPPED, CANT_TELL, found['chain'], [CHECK_LIMIT])
+        self.assert_finding(PASSED, VALID, found['soa-signature'])
+
     def test_unanswered(self):
         # it doesn't change what's found on the others and is still listed
         found, _ = self.run_checks(good(), failed(NO_ANSWER, name=NS2))
@@ -713,6 +741,19 @@ class TestSignatures(ChecksTestCase):
                 # they do check out
                 self.assert_finding(PASSED, VALID, found['dnskey-signature'])
                 self.assert_finding(PASSED, VALID, found['soa-signature'])
+
+    def test_period_too_long(self):
+        ksk, zsk = make_key(), make_key(flags=256)
+        with patch('observations.EXPIRATION', INCEPTION + 2**31):
+            observed = signed_server((ksk, zsk), (ksk,), (zsk,))
+        found, _ = self.run_checks(observed, parent_ds=(ds_for(ZONE, ksk),))
+        self.assert_finding(
+            PROBLEM,
+            NOT_CURRENT,
+            found['signature-validity'],
+            [PERIOD_TOO_LONG] * 2,
+        )
+        self.assert_finding(PROBLEM, FAILS, found['chain'], [DNSKEY_SIGNATURE])
 
     def test_expires_soon(self):
         for left, status, code in (

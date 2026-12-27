@@ -6,6 +6,7 @@ import warnings
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from hashlib import sha1, sha256, sha384
+from struct import error as StructError
 
 import dns.name
 import dns.rdata
@@ -51,6 +52,13 @@ MAX_KEYS = 2
 # The DS digest types that can be computed, a higher number is a stronger one
 _DIGESTS = {1: sha1, 2: sha256, 4: sha384}
 _SHA1_DIGEST = 1
+
+# The exact lengths of the public keys of the ECDSA algorithms (RFC 6605
+# section 4)
+_ECDSA_KEY_LENGTHS = {13: 64, 14: 96}
+# RRSIG times are 32 bit serial numbers (RFC 4034 section 3.1.5), those this far
+# apart or more have no order
+_SERIAL_HALF = 2**31
 
 # Why validators don't use a key or a DS record.
 #: Both, its algorithm isn't one of :data:`SUPPORTED_ALGORITHMS`.
@@ -101,15 +109,18 @@ NO_DS = 'no-ds'
 NO_USABLE_DS = 'no-usable-ds'
 #: UNKNOWN, it isn't known whether the parent has DS records.
 DS_UNKNOWN = 'ds-unknown'
-#: UNKNOWN, no DS record can be used here and at least one is only out for
-#: its digest type.
+#: UNKNOWN, at least one DS record is only out for its digest type and either
+#: no other can be used, or this is about validators that only use the
+#: strongest digest type. That may be the one that can't be computed here.
 DS_DIGEST_TYPE = 'ds-digest-type'
 #: UNKNOWN, the server didn't answer enough to tell.
 NOT_ANSWERED = 'not-answered'
 #: UNKNOWN, it takes a signature that can't be checked here.
 SIGNATURE_UNVERIFIABLE = 'signature-unverifiable'
-#: UNKNOWN, it takes a signature that wasn't checked for
-#: :data:`MAX_SIGNATURES` or :data:`MAX_KEYS`.
+#: UNKNOWN, not all of the signatures over its DNSKEY and SOA records were
+#: checked, for :data:`MAX_SIGNATURES` or :data:`MAX_KEYS`. That's so even when
+#: those that were are enough to validate it, a validator with such limits may
+#: check others first and give up.
 CHECK_LIMIT = 'check-limit'
 #: FAILS, its SOA or DNSKEY records are missing or aren't signed at all.
 UNSIGNED = 'unsigned'
@@ -153,7 +164,9 @@ class Signature:
     #: When its validity period starts and ends, seconds since the epoch.
     inception: int
     expiration: int
-    #: Whether that period includes the time it's judged at.
+    #: Whether that period includes the time it's judged at. Never when it's 2^31
+    #: seconds or longer, it doesn't have an order then (RFC 4034 section
+    #: 3.1.5).
     current: bool
     #: The usable keys with its key tag and algorithm that it was checked with,
     #: there can be several, and :data:`VALID`, :data:`INVALID` or
@@ -267,6 +280,8 @@ class ZoneFacts:
     #: servers that weren't checked, see :attr:`complete`.
     any_digest: str
     #: The same for those that only use the ones of the strongest digest type.
+    #: Never :data:`VALIDATES` when there's a DS record whose digest type can't
+    #: be computed here, see :func:`validate`.
     strongest_digest: str
 
     @property
@@ -282,11 +297,14 @@ class ZoneFacts:
         '''
         Whether the outcomes cover every address of every nameserver. Not when
         some are in :attr:`unchecked` or couldn't be looked up, the zone's time
-        ran out, or none are known.
+        ran out, or none are known. Nor when a server didn't answer with its NS
+        records, whether the parent delegates to it or not: resolvers use the
+        nameservers in those too, and there may be ones that weren't seen.
         '''
         return bool(
             self.servers
             and not self.unchecked
+            and all(s.observation.ns is not None for s in self.servers)
             and not self.observation.nameserver_errors
             and not self.observation.budget_exhausted
         )
@@ -319,13 +337,23 @@ def _check(rrset, rrsig, key):
     Check a signature with exactly one key, others can have its key tag and
     algorithm too, as of a time in its validity period.
     '''
+    if rrsig.labels != len(rrset.name) - 1:
+        # fewer is for records made from a wildcard and dnspython takes them
+        # for that, a zone's own records can't be (RFC 4035 section 5.3.4)
+        return INVALID
+    key_length = _ECDSA_KEY_LENGTHS.get(key.algorithm)
+    if key_length is not None and len(key.rdata.key) != key_length:
+        # dnspython ignores what's after the key, validators don't
+        return INVALID
     try:
         dns.dnssec.validate_rrsig(
             rrset, rrsig, {rrset.name: [key.rdata]}, now=rrsig.inception
         )
     except (dns.dnssec.UnsupportedAlgorithm, CryptographyUnsupportedAlgorithm):
         return UNVERIFIABLE
-    except dns.dnssec.ValidationFailure:
+    except (dns.dnssec.ValidationFailure, StructError):
+        # dnspython before 2.9 gives the latter for an RSA key that's cut off in
+        # the length of its exponent
         return INVALID
     return VALID
 
@@ -339,6 +367,15 @@ def _usable_by_tag(keys):
     return ret
 
 
+def _current(rrsig, now):
+    return (
+        rrsig.inception
+        <= now
+        <= rrsig.expiration
+        < rrsig.inception + _SERIAL_HALF
+    )
+
+
 def _signatures(answer, keys, now):
     if answer is None or not answer.rrset:
         return ()
@@ -347,7 +384,7 @@ def _signatures(answer, keys, now):
     checked = 0
     # ones that are left over, expired, mustn't use up the limit
     for current, rrsig in sorted(
-        ((r.inception <= now <= r.expiration, r) for r in answer.rrsig or ()),
+        ((_current(r, now), r) for r in answer.rrsig or ()),
         key=lambda pair: not pair[0],
     ):
         candidates = by_tag[(rrsig.key_tag, rrsig.algorithm)]
@@ -491,8 +528,9 @@ def signed_by(signatures, keys):
     return INVALID
 
 
-def _server_chain(server, ds):
-    # ds are the DS records that the validators use
+def _server_chain(server, ds, unknown_digest_type=False):
+    # ds are the DS records that the validators use, unknown_digest_type is
+    # whether they may use one that can't be computed instead
     if server.signed is None:
         return Chain(UNKNOWN, NOT_ANSWERED)
     if not server.signed:
@@ -513,10 +551,13 @@ def _server_chain(server, ds):
     soa = signed_by(server.soa_signatures, server.keys)
     if soa == INVALID:
         return Chain(FAILS, SOA_SIGNATURE)
-    if NOT_CHECKED in (dnskey, soa):
+    # whatever wasn't checked can't undo the failures above
+    if any(s.limited for s in server.dnskey_signatures + server.soa_signatures):
         return Chain(UNKNOWN, CHECK_LIMIT)
     if UNVERIFIABLE in (dnskey, soa):
         return Chain(UNKNOWN, SIGNATURE_UNVERIFIABLE)
+    if unknown_digest_type:
+        return Chain(UNKNOWN, DS_DIGEST_TYPE)
     return Chain(VALIDATES)
 
 
@@ -533,6 +574,13 @@ def validate(observation, parent_ds, now):
     Work out how validating resolvers see a zone. This only looks at what it's
     given, it makes no queries. The same observation can be looked at with
     other DS records, e.g. ones that aren't at the parent yet.
+
+    When some DS records can be used and others are only out for a digest type
+    that can't be computed here, validators that support that type may take it
+    for the strongest one, and whether the zone validates with it isn't known.
+    ``strongest_digest`` is :data:`UNKNOWN` then where it would be
+    :data:`VALIDATES`, for :data:`DS_DIGEST_TYPE`. That's only for
+    ``strongest_digest``, ``any_digest`` goes by the ones that can be used.
 
     :param observation: What was seen of the zone, see
                         :func:`~octodns_dnssec_verify.observe.observe`.
@@ -565,11 +613,14 @@ def validate(observation, parent_ds, now):
     else:
         usable = [d for d in ds if d.problem is None]
         strongest = [d for d in usable if d.strongest]
+        unknown_digest_type = any(d.problem == UNKNOWN_DIGEST_TYPE for d in ds)
         servers = [
             replace(
                 server,
                 any_digest=_server_chain(server, usable),
-                strongest_digest=_server_chain(server, strongest),
+                strongest_digest=_server_chain(
+                    server, strongest, unknown_digest_type
+                ),
             )
             for server in servers
         ]

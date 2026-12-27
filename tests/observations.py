@@ -78,6 +78,7 @@ def server(
             'address': address,
             'soa': answer('SOA', (SIGNED_SOA,), soa_rrsigs),
             'dnskey': answer('DNSKEY', dnskeys, dnskey_rrsigs),
+            'ns': answer('NS', (NS1.to_text(),), ()),
             **kwargs,
         }
     )

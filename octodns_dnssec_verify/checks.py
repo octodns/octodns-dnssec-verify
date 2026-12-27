@@ -118,6 +118,9 @@ NO_DNSKEY = 'no-dnskey'
 DNSKEY_UNSIGNED = 'dnskey-unsigned'
 EXPIRED = 'expired'
 NOT_YET_VALID = 'not-yet-valid'
+#: A signature's validity period is 2^31 seconds or longer, it's never current,
+#: see :attr:`~octodns_dnssec_verify.validate.Signature.current`.
+PERIOD_TOO_LONG = 'period-too-long'
 
 
 @dataclass(frozen=True)
@@ -520,7 +523,8 @@ def check_chain(facts):
     :data:`~octodns_dnssec_verify.validate.FAILS`,
     :data:`FAILS_STRONGEST` when only validators that use the strongest digest
     type are known to fail it, :data:`NONE_USABLE` when they use none of the DS
-    records, with those, :data:`CANT_TELL` or :data:`NOT_DELEGATED`. The
+    records, with those, :data:`CANT_TELL`, also when only validators that use
+    any digest type are known to validate it, or :data:`NOT_DELEGATED`. The
     details have the servers that aren't known to validate for both kinds,
     whatever the code is those that didn't answer too, and why, see
     :attr:`~octodns_dnssec_verify.validate.ServerFacts.any_digest` and
@@ -628,6 +632,14 @@ def _expires_soon(signature, now):
     return left < SIGNATURE_EXPIRY_WARNING and left * 4 < period
 
 
+def _not_current_reason(signature, now):
+    if signature.expiration < now:
+        return EXPIRED
+    if signature.inception > now:
+        return NOT_YET_VALID
+    return PERIOD_TOO_LONG
+
+
 def check_signature_validity(facts):
     '''
     ``signature-validity``, whether the signatures that count and check out
@@ -639,7 +651,8 @@ def check_signature_validity(facts):
 
     The details have, for each server's DNSKEY and SOA records, the signature
     that lasts the longest, :data:`CURRENT` or :data:`EXPIRES_SOON`, and those
-    that aren't current, :data:`EXPIRED` or :data:`NOT_YET_VALID`.
+    that aren't current, :data:`EXPIRED`, :data:`NOT_YET_VALID` or
+    :data:`PERIOD_TOO_LONG`.
     '''
     if not _signed(facts):
         return None
@@ -670,12 +683,7 @@ def check_signature_validity(facts):
             codes.add(CANT_TELL)
             continue
         details += [
-            SignatureDetail(
-                server,
-                rdtype,
-                s,
-                EXPIRED if s.expiration < now else NOT_YET_VALID,
-            )
+            SignatureDetail(server, rdtype, s, _not_current_reason(s, now))
             for s in outside
         ]
     if NOT_CURRENT in codes:

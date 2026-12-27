@@ -7,6 +7,7 @@ from importlib.util import find_spec
 from io import StringIO
 from json import loads
 from logging import getLogger
+from os import environ
 from pathlib import Path
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
@@ -143,6 +144,8 @@ class TestOutput(CommandTestCase):
     def assert_output(self, name, *args):
         _, out, err = self.run_main(*args)
         self.assertEqual('', err)
+        if environ.get('UPDATE_GOLDEN'):
+            (OUTPUT / name).write_text(out)
         self.assertEqual((OUTPUT / name).read_text(), out)
         return out
 
@@ -268,7 +271,7 @@ class TestZones(CommandTestCase):
             f for f in zone['findings'] if f['check'] == 'dnskey-provider'
         )
         self.assertEqual('skipped', found['status'])
-        self.assertIn('403\\010Forbidden', found['details'][0])
+        self.assertIn('403 Forbidden', found['details'][0])
 
     def test_parent_ds_fails(self):
         failed = dns.exception.DNSException('no\nway')
@@ -276,7 +279,7 @@ class TestZones(CommandTestCase):
         zone, err = self.zone('example.com.')
         self.assertEqual('unverified', zone['verdict']['status'])
         self.assertEqual(['ds-unknown'], zone['verdict']['reasons'])
-        self.assertIn('zone=example.com., the lookup failed: no\\010way', err)
+        self.assertIn('zone=example.com., the lookup failed: no way', err)
 
         # it's expected to when the zone isn't there
         self.zones['example.com.'] = (

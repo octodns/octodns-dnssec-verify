@@ -217,7 +217,7 @@ def check_dnskey_provider(facts, provider):
     :data:`~octodns_dnssec_verify.checks.DIFFERENT` with those that only one
     side has, :data:`~octodns_dnssec_verify.checks.CANT_TELL` when a provider's
     couldn't be looked up, or :data:`KEYS_NOT_REPORTED`. None when there are no
-    keys to compare or no server answered. It's never a problem, that's up to
+    keys to compare or no server answered with its own. It's never a problem, that's up to
     what validators see.
 
     Some providers only report the keys that DS records are for. When none of
@@ -231,7 +231,7 @@ def check_dnskey_provider(facts, provider):
 
     :rtype: ~octodns_dnssec_verify.checks.Finding or None
     '''
-    servers = [server for server in facts.servers if server.signed is not None]
+    servers = [s for s in facts.servers if s.observation.dnskey is not None]
     if not servers:
         return None
     if provider.unknown:

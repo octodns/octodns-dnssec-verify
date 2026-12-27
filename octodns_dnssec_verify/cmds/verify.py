@@ -46,7 +46,8 @@ class ZoneError(Exception):
 
 
 def _error(e):
-    message = str(e)
+    # some of dnspython's have several lines
+    message = ' '.join(str(e).split())
     name = e.__class__.__name__
     if isinstance(e, (ZoneError, ManagerException, dns.exception.DNSException)):
         return message or name

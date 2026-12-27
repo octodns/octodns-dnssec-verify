@@ -183,6 +183,15 @@ class TestCheck(TestCase):
         found = self.check(both, target(KSK), target(ZSK))
         self.assert_finding(PASSED, SAME, [], found)
 
+    def test_not_answered(self):
+        # one that didn't answer which keys it has isn't one that has none,
+        # also when it's known that it isn't signed
+        unknown = server(soa_rrsigs=(), dnskey=None, status='no-answer')
+        self.assertIs(False, look_up(unknown).facts.servers[0].signed)
+        self.assertIsNone(self.check(look_up(unknown), target(KSK, ZSK)))
+        found = self.check(look_up(server(), unknown), target(KSK, ZSK))
+        self.assert_finding(PASSED, SAME, [], found)
+
     def test_different(self):
         ns1 = server().name
         zsk = make_key(flags=256)
@@ -297,7 +306,7 @@ class TestAddProvider(TestCase):
         self.assertEqual(
             (
                 'signer didn\'t report any keys for the zone.',
-                'Looking up the keys at other failed (no\\010\\027way {x}).',
+                'Looking up the keys at other failed (no \\027way {x}).',
             ),
             self.explained(target(), target(error='no\n\x1bway {x}.')).details,
         )

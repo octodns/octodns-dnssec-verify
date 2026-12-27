@@ -6,7 +6,7 @@
         "status": "pending",
         "reasons": [],
         "title": "Not protected yet",
-        "summary": "The zone is signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.",
+        "summary": "At least one nameserver serves the zone signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.",
         "details": []
       },
       "findings": [
@@ -15,7 +15,7 @@
           "status": "info",
           "code": "zone-signed",
           "title": "Note",
-          "summary": "The zone is signed, but the parent zone has no DS record for it.",
+          "summary": "At least one nameserver serves the zone signed, but the parent zone has no DS record for it.",
           "meaning": "Resolvers only check a zone's signatures when the parent zone has a DS record for it.",
           "details": []
         },
@@ -24,7 +24,7 @@
           "status": "ok",
           "code": "matches",
           "title": "OK",
-          "summary": "The delegation and the zone's own NS records have the same nameservers.",
+          "summary": "The delegation has the same nameservers as the zone's own NS records on every nameserver that returned those.",
           "meaning": "",
           "details": []
         },
@@ -33,7 +33,7 @@
           "status": "ok",
           "code": "all-answered",
           "title": "OK",
-          "summary": "Every nameserver answered at every address.",
+          "summary": "Every nameserver that was asked answered at every address.",
           "meaning": "",
           "details": []
         },
@@ -42,7 +42,7 @@
           "status": "ok",
           "code": "all-signed",
           "title": "OK",
-          "summary": "Every nameserver that answered serves the zone signed.",
+          "summary": "Every nameserver that answered enough to tell serves the zone signed.",
           "meaning": "",
           "details": []
         },
@@ -51,7 +51,7 @@
           "status": "ok",
           "code": "valid",
           "title": "OK",
-          "summary": "The zone's DNSKEY records are signed correctly.",
+          "summary": "The zone's DNSKEY records have a correct signature on every nameserver that was seen serving the zone signed.",
           "meaning": "",
           "details": []
         },
@@ -60,7 +60,7 @@
           "status": "ok",
           "code": "valid",
           "title": "OK",
-          "summary": "The zone's SOA record is signed correctly.",
+          "summary": "The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.",
           "meaning": "",
           "details": []
         },
@@ -69,7 +69,7 @@
           "status": "ok",
           "code": "current",
           "title": "OK",
-          "summary": "The zone's signatures are valid now.",
+          "summary": "The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.",
           "meaning": "",
           "details": [
             "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the DNSKEY records by the key with key tag 57954 is valid until 2026-01-31T00:00:00Z.",
@@ -81,7 +81,7 @@
           "status": "ok",
           "code": "same",
           "title": "OK",
-          "summary": "The nameservers serve the same DNSKEY records.",
+          "summary": "Every nameserver that was seen serving the zone signed has the same DNSKEY records.",
           "meaning": "",
           "details": []
         },
@@ -90,15 +90,15 @@
           "status": "ok",
           "code": "same",
           "title": "OK",
-          "summary": "The nameservers serve the keys that your DNS provider reports.",
+          "summary": "Every nameserver that answered the query for its keys has the same ones as your DNS provider, as far as that reports them.",
           "meaning": "",
           "details": []
         }
       ],
       "first_ds": {
         "go": true,
-        "summary": "You can publish this DS record in the parent zone, usually through your registrar. Every nameserver is ready for it.",
-        "meaning": "Once it's published, validating resolvers check the zone's signatures and refuse forged answers. From then on the zone has to stay signed, or it stops working for people who use those resolvers.",
+        "summary": "You can publish this DS record in the parent zone, usually through your registrar. The zone is ready for it from every nameserver, at every address that was checked.",
+        "meaning": "Once it is published, up-to-date validating resolvers check the zone's signatures and refuse forged answers. From then on the zone has to stay signed, or it stops working for people who use those resolvers.",
         "records": [
           "57954 13 2 f37d63192a9cdcc56a762a71ac2f23dbdb9abec034ab03d4a8e43c1b3458b71e"
         ],
@@ -114,7 +114,7 @@
           "fails-on-all"
         ],
         "title": "Broken",
-        "summary": "Validating resolvers reject the zone's answers from every nameserver that answered, so the zone doesn't work for people who use those resolvers.",
+        "summary": "Up-to-date validating resolvers reject the zone's answers from every nameserver that answered enough to tell. The zone doesn't work there for people who use those resolvers.",
         "details": []
       },
       "findings": [
@@ -123,10 +123,10 @@
           "status": "problem",
           "code": "fails",
           "title": "Problem",
-          "summary": "The chain of trust from the parent zone to the zone is broken.",
-          "meaning": "Validating resolvers that ask there treat the zone as bogus.",
+          "summary": "The chain of trust from the parent zone to the zone is broken on at least one nameserver.",
+          "meaning": "Up-to-date validating resolvers treat the zone as bogus when they ask a nameserver where that's so.",
           "details": [
-            "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): no usable key matches a DS record in the parent zone."
+            "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): no usable key matches a DS record that resolvers use."
           ]
         },
         {
@@ -134,10 +134,11 @@
           "status": "problem",
           "code": "none-work",
           "title": "Problem",
-          "summary": "No DS record in the parent zone works.",
+          "summary": "No DS record in the parent zone was seen working.",
           "meaning": "A DS record has to match a key that the zone's nameservers serve, and that key has to sign the zone's DNSKEY records.",
           "details": [
-            "The DS record 12345 13 2 abababababababababababababababababababababababababababababababab is wrong. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), and the zone's nameservers don't serve that key. It may be for an old key, or for one at another DNS provider."
+            "The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't match any key that was seen. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), and no nameserver that answered serves that key. It may be for an old key, or for one at another DNS provider.",
+            "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): it doesn't work there, its key isn't served."
           ]
         },
         {
@@ -156,7 +157,7 @@
           "status": "ok",
           "code": "matches",
           "title": "OK",
-          "summary": "The delegation and the zone's own NS records have the same nameservers.",
+          "summary": "The delegation has the same nameservers as the zone's own NS records on every nameserver that returned those.",
           "meaning": "",
           "details": []
         },
@@ -165,7 +166,7 @@
           "status": "ok",
           "code": "all-answered",
           "title": "OK",
-          "summary": "Every nameserver answered at every address.",
+          "summary": "Every nameserver that was asked answered at every address.",
           "meaning": "",
           "details": []
         },
@@ -174,7 +175,7 @@
           "status": "ok",
           "code": "all-signed",
           "title": "OK",
-          "summary": "Every nameserver that answered serves the zone signed.",
+          "summary": "Every nameserver that answered enough to tell serves the zone signed.",
           "meaning": "",
           "details": []
         },
@@ -183,7 +184,7 @@
           "status": "ok",
           "code": "suitable",
           "title": "OK",
-          "summary": "Every DS record in the parent zone has a kind of digest that resolvers support.",
+          "summary": "Every DS record in the parent zone has a digest type that up-to-date resolvers support.",
           "meaning": "",
           "details": []
         },
@@ -192,7 +193,7 @@
           "status": "ok",
           "code": "valid",
           "title": "OK",
-          "summary": "The zone's DNSKEY records are signed correctly.",
+          "summary": "The zone's DNSKEY records have a correct signature on every nameserver that was seen serving the zone signed.",
           "meaning": "",
           "details": []
         },
@@ -201,7 +202,7 @@
           "status": "ok",
           "code": "valid",
           "title": "OK",
-          "summary": "The zone's SOA record is signed correctly.",
+          "summary": "The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.",
           "meaning": "",
           "details": []
         },
@@ -210,7 +211,7 @@
           "status": "ok",
           "code": "current",
           "title": "OK",
-          "summary": "The zone's signatures are valid now.",
+          "summary": "The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.",
           "meaning": "",
           "details": [
             "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the DNSKEY records by the key with key tag 57954 is valid until 2026-01-31T00:00:00Z.",
@@ -222,7 +223,7 @@
           "status": "ok",
           "code": "same",
           "title": "OK",
-          "summary": "The nameservers serve the same DNSKEY records.",
+          "summary": "Every nameserver that was seen serving the zone signed has the same DNSKEY records.",
           "meaning": "",
           "details": []
         },
@@ -231,7 +232,7 @@
           "status": "ok",
           "code": "same",
           "title": "OK",
-          "summary": "The nameservers serve the keys that your DNS provider reports.",
+          "summary": "Every nameserver that answered the query for its keys has the same ones as your DNS provider, as far as that reports them.",
           "meaning": "",
           "details": []
         }
@@ -241,7 +242,7 @@
   },
   "glossary": {
     "Signature": "An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.",
-    "Parent zone": "The zone one level up from yours, for example com. for example.com.",
+    "Parent zone": "The zone one level up from yours. For example, the parent zone of example.com. is com.",
     "DS record": "A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.",
     "Delegation": "The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.",
     "NS records": "The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.",

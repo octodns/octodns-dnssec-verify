@@ -88,6 +88,7 @@ from .validate import (
     SIGNATURE_UNVERIFIABLE,
     SOA_SIGNATURE,
     SUPERSEDED_DIGEST_TYPE,
+    UNKNOWN,
     UNKNOWN_DIGEST_TYPE,
     UNSIGNED,
     UNSUPPORTED_ALGORITHM,
@@ -123,7 +124,6 @@ TERMS = {
     'chain': ('chain of trust', 'chain'),
     'delegation': ('delegation', 'delegation'),
     'digest': ('digest', 'digest'),
-    'digests': ('digests', 'digest'),
     'dnskey': ('DNSKEY record', 'dnskey'),
     'dnskeys': ('DNSKEY records', 'dnskey'),
     'ds': ('DS record', 'ds'),
@@ -187,8 +187,8 @@ GLOSSARY = {
     ),
     'parent': (
         'Parent zone',
-        'The zone one level up from yours, for example com. for '
-        'example.com.',
+        'The zone one level up from yours. For example, the parent zone of '
+        'example.com. is com.',
     ),
     'sep': (
         'SEP flag',
@@ -254,6 +254,44 @@ FINDING_STATUSES = {
     WARNING: 'Warning',
 }
 
+#: What a sentence is about, so that the same set of servers is always called the
+#: same. Anything that's said of all nameservers goes with one of these, of the
+#: others it isn't known. Tests compare what's said with these to what was seen.
+#: Those that gave what it takes to tell whether they serve the zone signed.
+CHECKED = 'nameserver that answered enough to tell'
+#: Those that have all it takes, whether or not it's right. The checks of
+#: signatures and keys only look at them.
+SIGNED_THERE = 'nameserver that was seen serving the zone [[signed]]'
+#: Those that got a query, whatever came of it.
+ASKED = 'nameserver that was asked'
+#: Those that answered the one for the zone's DNSKEY records, whether or not
+#: they have any.
+RETURNED_KEYS = 'nameserver that answered the query for its keys'
+#: Those that answered the query for the zone's NS records.
+RETURNED_NS = 'nameserver that returned those'
+#: Only when all of the zone's nameservers were checked.
+EVERYWHERE = 'from every nameserver, at every address that was checked'
+#: Only when all that were checked do.
+ZONE_IS_SIGNED = 'The zone is [[signed]]'
+#: When that's so for some and others may differ.
+ONE_SIGNED = 'At least one nameserver serves the zone [[signed]]'
+NONE_SEEN_SIGNED = 'No nameserver was seen serving the zone [[signed]]'
+#: The resolvers that it's worked out for: they use DS records with SHA-256 and
+#: SHA-384 digests, the algorithms in SUPPORTED_ALGORITHMS and not SHA-1.
+VALIDATORS = 'up-to-date [[validating]]'
+_VALIDATORS = 'Up-to-date [[validating]]'
+#: What they do with what a server answers, where the summary before it is so.
+REJECT_THERE = (
+    f'{_VALIDATORS} treat the zone as [[bogus]] when they ask a nameserver '
+    'where that\'s so.'
+)
+ACCEPT_CHECKED = f'{_VALIDATORS} accept the zone from every {CHECKED}'
+REJECT_CHECKED = (
+    f'{_VALIDATORS} reject the zone\'s answers from every {CHECKED}'
+)
+#: For a DS record that may be fine on a nameserver whose keys weren't seen.
+NO_KEY_SEEN = 'doesn\'t match any key that was seen'
+
 #: What a verdict says, by its status and its first reason. Without one for that
 #: reason it's the one for None, and all of its reasons are in the details.
 VERDICTS = {
@@ -261,15 +299,15 @@ VERDICTS = {
     'resolvers can\'t find its nameservers.',
     (UNDELEGATED, DS_WITHOUT_DELEGATION): 'The [[parent]] has a [[ds]] for '
     'the zone but no [[ns]], so resolvers can\'t find its nameservers.',
-    (BROKEN, FAILS_ON_ALL): '[[validating]] reject the zone\'s answers from '
-    'every nameserver that answered, so the zone doesn\'t work for people who '
-    'use those resolvers.',
-    (BROKEN, FAILS_ON_SOME): '[[validating]] reject the zone\'s answers from '
-    'some of its nameservers, so the zone fails some of the time for people '
-    'who use those resolvers.',
-    (BROKEN, STRONGEST_FAILS): 'Some [[validating]] only use the strongest '
-    'kind of [[ds]]. They reject the zone\'s answers from at least one of its '
-    'nameservers, so the zone fails for people who use those resolvers.',
+    (BROKEN, FAILS_ON_ALL): f'{REJECT_CHECKED}. The zone doesn\'t work there '
+    'for people who use those resolvers.',
+    (BROKEN, FAILS_ON_SOME): f'{_VALIDATORS} reject the zone\'s answers from '
+    'at least one of its nameservers, so the zone can fail some of the time '
+    'for people who use those resolvers.',
+    (BROKEN, STRONGEST_FAILS): 'Some [[validating]] only use the [[dss]] with '
+    'the strongest [[digest]] type. They reject the zone\'s answers from at '
+    'least one of its nameservers, so the zone can fail for people who use '
+    'those resolvers.',
     (UNVERIFIED, DELEGATION_UNKNOWN): 'The zone\'s [[delegation]] couldn\'t '
     'be looked up, so its nameservers weren\'t checked.',
     (UNVERIFIED, DS_UNKNOWN): 'The zone\'s [[dss]] couldn\'t be looked up in '
@@ -277,36 +315,32 @@ VERDICTS = {
     '[[signatures]].',
     (UNVERIFIED, NOT_ANSWERED): 'There aren\'t enough answers from the '
     'zone\'s nameservers to tell how it\'s set up.',
-    (UNVERIFIED, DS_DIGEST_TYPE): 'The [[parent]] has a [[ds]] with a kind '
-    'of [[digest]] that can\'t be checked here, so it isn\'t known whether '
-    'all [[validating]] accept the zone.',
+    (UNVERIFIED, DS_DIGEST_TYPE): 'The [[parent]] has a [[ds]] with a '
+    '[[digest]] type that can\'t be checked on this computer, so it isn\'t '
+    'known whether all [[validating]] accept the zone.',
     (UNVERIFIED, SIGNATURE_UNVERIFIABLE): 'Some of the zone\'s '
     '[[signatures]] can\'t be checked on this computer, so it isn\'t known '
     'whether [[validating]] accept the zone.',
-    (UNVERIFIED, CHECK_LIMIT): 'The zone has too many [[signatures]] to '
-    'check them all. Resolvers have limits too, so it isn\'t known whether '
-    'they all accept the zone.',
-    (SECURE, None): 'The zone is [[signed]], and [[validating]] accept it '
-    'from all of its nameservers.',
-    (SECURE, UNUSABLE_DS): 'The zone is [[signed]], and [[validating]] accept '
-    'it from all of its nameservers. The [[parent]] also has a [[ds]] that '
-    'up-to-date resolvers don\'t use.',
-    (UNVERIFIED, INCOMPLETE): '[[validating]] accept the zone from every '
-    'nameserver that answered, but not every nameserver could be checked.',
-    (
-        UNVERIFIED,
-        SHARED_DELEGATION,
-    ): '[[validating]] accept the zone from every '
-    'nameserver that was checked. Nameservers of the [[parent]] serve this '
-    'zone too, so it couldn\'t be seen whether the [[parent]] lists others '
-    'for it. That\'s a limit of this check, not a sign of a problem.',
-    (UNVERIFIED, KEYS_NOT_SHARED): '[[validating]] accept the zone from each '
-    'nameserver on its own, but may reject it when they get answers from more '
-    'than one of them.',
-    (PENDING, None): 'The zone is [[signed]], but the [[parent]] has no '
-    '[[ds]] for it, so resolvers don\'t check the [[signatures]].',
-    (INSECURE, NO_DS): 'The zone isn\'t [[signed]], so resolvers accept its '
-    'answers without checking them. It works like any zone without DNSSEC.',
+    (UNVERIFIED, CHECK_LIMIT): 'At least one nameserver has too many '
+    '[[signatures]] to check them all. Resolvers have limits too, so it isn\'t '
+    'known whether they all accept the zone.',
+    (SECURE, None): f'{ZONE_IS_SIGNED}, and {VALIDATORS} accept it '
+    f'{EVERYWHERE}.',
+    (SECURE, UNUSABLE_DS): f'{ZONE_IS_SIGNED}, and {VALIDATORS} accept '
+    f'it {EVERYWHERE}. The [[parent]] also has a [[ds]] that they don\'t use.',
+    (UNVERIFIED, INCOMPLETE): f'{ACCEPT_CHECKED}, but not every nameserver '
+    'could be fully checked.',
+    (UNVERIFIED, SHARED_DELEGATION): f'{ACCEPT_CHECKED}. Nameservers of the '
+    '[[parent]] serve this zone too, so it couldn\'t be seen whether the '
+    '[[parent]] lists others for it. That\'s a limit of this check, not a sign '
+    'of a problem.',
+    (UNVERIFIED, KEYS_NOT_SHARED): f'{ACCEPT_CHECKED} when they only ask that '
+    'one, but may reject it when they get answers from more than one of them.',
+    (PENDING, None): f'{ONE_SIGNED}, but the [[parent]] has no [[ds]] for it, '
+    'so resolvers don\'t check the [[signatures]].',
+    (INSECURE, NO_DS): f'{NONE_SEEN_SIGNED}, and the [[parent]] has no [[ds]] '
+    'for it, so resolvers accept its answers without checking them. That\'s '
+    'how a zone without DNSSEC works.',
     (INSECURE, NO_USABLE_DS): 'Up-to-date resolvers don\'t use any [[ds]] '
     'that the [[parent]] has, so they accept the zone\'s answers without '
     'checking them.',
@@ -328,23 +362,24 @@ _CLOSEST = (
 
 #: What a verdict's reason is about, for those that its text above doesn't have.
 VERDICT_REASONS = {
-    ALGORITHM_NOT_SIGNED: _CLOSEST + 'the zone\'s [[soa]] to be [[signed]] '
-    'with [[algorithm]] {closest_algorithm} on every nameserver, by a key '
-    'that all of them serve. Some resolvers only support that one.',
+    ALGORITHM_NOT_SIGNED: _CLOSEST + 'every nameserver to have a [[signature]] '
+    'over the zone\'s [[soa]] with [[algorithm]] {closest_algorithm}, by a key '
+    'that all of them serve, that\'s correct and valid now. Some resolvers may '
+    'only support that algorithm.',
     CHECK_LIMIT: 'There are too many [[signatures]] to check them all.',
     DELEGATION_UNKNOWN: 'The zone\'s [[delegation]] couldn\'t be looked up.',
     DNSKEY_SIGNATURE: 'The zone\'s [[dnskeys]] aren\'t known to be '
     '[[signed]] correctly on every nameserver.',
-    DS_DIGEST_TYPE: 'A [[ds]] has a kind of [[digest]] that can\'t be checked '
-    'here.',
+    DS_DIGEST_TYPE: 'A [[ds]] has a [[digest]] type that can\'t be checked on '
+    'this computer.',
     DS_UNKNOWN: 'The zone\'s [[dss]] couldn\'t be looked up in the '
     '[[parent]].',
     FAMILY_UNREACHABLE: _FAMILY_LEFT_OUT,
     INCOMPLETE: 'Not every nameserver was fully checked at every address. '
-    'What the others serve isn\'t known.',
-    KEYS_NOT_SHARED: 'Not every nameserver serves the keys that the others '
-    'sign with. Resolvers may keep the keys from one nameserver and use them '
-    'for answers from another.',
+    'What\'s missing isn\'t known.',
+    KEYS_NOT_SHARED: 'Not every nameserver is known to serve the keys that '
+    'the others sign with. Resolvers may keep the keys from one nameserver and '
+    'use them for answers from another.',
     NO_MATCHING_KEY: _CLOSEST + 'that key to sign the zone\'s [[dnskeys]] on '
     'every nameserver.',
     NOT_ANSWERED: 'No nameserver answered enough to tell how the zone is set '
@@ -354,21 +389,45 @@ VERDICT_REASONS = {
     'computer.',
     SOA_SIGNATURE: 'The zone\'s [[soa]] isn\'t known to be [[signed]] '
     'correctly on every nameserver.',
-    'nameservers-signed': 'Not every nameserver serves the zone [[signed]].',
+    'nameservers-signed': 'At least one nameserver doesn\'t serve the zone '
+    'fully [[signed]].',
     'signature-algorithm': 'Some records are only [[signed]] with an '
     '[[algorithm]] that up-to-date resolvers don\'t use.',
-    'signature-validity': 'Not every record is known to have a [[signature]] '
-    'that\'s valid now and for a while.',
+    'signature-validity': 'Not every [[signature]] that a [[ds]] would depend '
+    'on is known to be valid now and for a while.',
 }
 
-_BOGUS = '[[validating]] that ask there treat the zone as [[bogus]].'
-_NO_CHECK = (
+#: Whether resolvers look at this at all depends on the DS records. The first
+#: when they have none that they use, the other when that isn't known.
+NO_CHECK = (
     'Resolvers don\'t check this as long as the [[parent]] has no [[ds]] that '
     'they use, so nothing fails because of it now.'
 )
+MAY_CHECK = (
+    'It isn\'t known whether the [[parent]] has a [[ds]] that resolvers use. '
+    'Those that use one check this and reject the zone\'s answers from a '
+    'nameserver where that\'s so.'
+)
+
+
+def _by_check(problem, more):
+    # what it means depends on whether resolvers use a DS record, UNKNOWN is
+    # for when that isn't known, whatever the status
+    return {
+        PROBLEM: f'{problem} {more}',
+        WARNING: f'{NO_CHECK} {more}',
+        UNKNOWN: f'{MAY_CHECK} {more}',
+    }
+
+
+_MIXED_SIGNING = (
+    'This can happen when more than one DNS provider serves the zone and not '
+    'all of them sign it, or while signing is being turned on or off.'
+)
 
 #: What a finding says, by its check and code: what was found, and what that
-#: means, which can differ by the finding's status.
+#: means. The latter can differ by the finding's status, or be the one for
+#: UNKNOWN when it isn't known whether resolvers use a DS record.
 FINDINGS = {
     ('parent-ds', FOUND): ('The [[parent]] has {count} for the zone.', ''),
     ('parent-ds', LOOKUP_FAILED): (
@@ -378,24 +437,24 @@ FINDINGS = {
     ),
     ('parent-ds', NONE): ('The [[parent]] has no [[ds]] for the zone.', ''),
     ('parent-ds', ZONE_SIGNED): (
-        'The zone is [[signed]], but the [[parent]] has no [[ds]] for it.',
+        f'{ONE_SIGNED}, but the [[parent]] has no [[ds]] for it.',
         'Resolvers only check a zone\'s [[signatures]] when the [[parent]] '
         'has a [[ds]] for it.',
     ),
     ('parent-ds-digest', SUITABLE): (
-        'Every [[ds]] in the [[parent]] has a kind of [[digest]] that '
+        'Every [[ds]] in the [[parent]] has a [[digest]] type that up-to-date '
         'resolvers support.',
         '',
     ),
     ('parent-ds-digest', UNSUITABLE): (
-        'The [[parent]] has a [[ds]] with a kind of [[digest]] that isn\'t '
-        'suitable any more.',
-        'The kinds that all [[validating]] are expected to use are SHA-256 '
-        '(digest type 2) and SHA-384 (digest type 4).',
+        'The [[parent]] has a [[ds]] with a [[digest]] type that not all '
+        'resolvers support.',
+        'The types that all [[validating]] are expected to support are '
+        'SHA-256 (digest type 2) and SHA-384 (digest type 4).',
     ),
     ('parent-ds-keys', ALL_WORK): (
-        'Every [[ds]] in the [[parent]] matches a key that signs the zone\'s '
-        '[[dnskeys]].',
+        'Every [[ds]] in the [[parent]] matches a key that was seen signing '
+        'the zone\'s [[dnskeys]].',
         '',
     ),
     ('parent-ds-keys', CANT_TELL): (
@@ -415,16 +474,16 @@ FINDINGS = {
         'without checking them.',
     ),
     ('parent-ds-keys', NONE_WORK): (
-        'No [[ds]] in the [[parent]] works.',
+        'No [[ds]] in the [[parent]] was seen working.',
         'A [[ds]] has to match a key that the zone\'s nameservers serve, and '
         'that key has to sign the zone\'s [[dnskeys]].',
     ),
     ('parent-ds-keys', SOME_DONT_WORK): (
-        'The [[parent]] has a [[ds]] that doesn\'t work, or not on every '
-        'nameserver.',
+        'The [[parent]] has a [[ds]] that wasn\'t seen working, or not on '
+        'every nameserver.',
         {
             PROBLEM: 'There\'s a nameserver where no [[ds]] with the strongest '
-            'kind of [[digest]] works. Some [[validating]] only use those, and '
+            '[[digest]] type works. Some [[validating]] only use those, and '
             'treat the zone as [[bogus]] when they ask there.',
             WARNING: 'Resolvers only need one that works, so this isn\'t '
             'known to make anything fail.',
@@ -433,7 +492,7 @@ FINDINGS = {
     ('parent-ds-keys', SOME_UNDECIDED): (
         'It isn\'t known whether every [[ds]] in the [[parent]] works on '
         'every nameserver.',
-        'At least one works, and none is known to be wrong.',
+        'At least one was seen working, and none is known to be wrong.',
     ),
     ('delegation', DS_WITHOUT_DELEGATION): (
         'The [[parent]] has a [[ds]] for the zone but no [[ns]].',
@@ -446,13 +505,13 @@ FINDINGS = {
         'checked. Try again later.',
     ),
     ('delegation', MATCHES): (
-        'The [[delegation]] and the zone\'s own [[ns]] have the same '
-        'nameservers.',
+        'The [[delegation]] has the same nameservers as the zone\'s own '
+        f'[[ns]] on every {RETURNED_NS}.',
         '',
     ),
     ('delegation', MISMATCH): (
-        'The [[delegation]] and the zone\'s own [[ns]] have different '
-        'nameservers.',
+        'The [[delegation]] has other nameservers than the zone\'s own '
+        '[[ns]] on at least one nameserver.',
         'Resolvers can use either, so every nameserver that\'s in one of them '
         'has to serve the zone. To make them match, change the nameservers at '
         'your registrar or the NS records in your zone, whichever is out of '
@@ -476,16 +535,16 @@ FINDINGS = {
         'other nameservers for the zone, those weren\'t checked.',
     ),
     ('nameservers-answer', ADDRESSES_UNCHECKED): (
-        'Every nameserver answered, but not at every address.',
-        'What\'s served at the other addresses isn\'t known.',
+        f'Every {ASKED} answered, but not at every address.',
+        'What\'s served at the other addresses isn\'t fully known.',
     ),
     ('nameservers-answer', ALL_ANSWERED): (
-        'Every nameserver answered at every address.',
+        f'Every {ASKED} answered at every address.',
         '',
     ),
     ('nameservers-answer', FAMILY_UNREACHABLE): (
-        'Every nameserver answered, but some of their addresses can\'t be '
-        'reached from this computer.',
+        f'Every {ASKED} answered, but some of their '
+        'addresses can\'t be reached from this computer.',
         'They aren\'t part of the result. To check them as well, use a '
         'computer that can reach them.',
     ),
@@ -502,26 +561,28 @@ FINDINGS = {
         '',
     ),
     ('nameservers-answer', SOME_FAILED): (
-        'Some of the zone\'s nameservers didn\'t answer as they should.',
-        'Resolvers that ask one of these have to try another one, which makes '
-        'the zone slower.',
+        'At least one of the zone\'s nameservers didn\'t answer as it should.',
+        'Resolvers that get no answer from it either have to try another one, '
+        'which makes the zone slower.',
     ),
     ('nameservers-answer', SOME_UNCHECKED): (
-        'Some of the zone\'s nameservers weren\'t fully checked.',
-        'What they serve isn\'t known.',
+        'At least one of the zone\'s nameservers wasn\'t fully checked.',
+        'Not everything that it serves is known.',
     ),
     ('nameservers-signed', ALL_SIGNED): (
-        'Every nameserver that answered serves the zone [[signed]].',
+        f'Every {CHECKED} serves the zone [[signed]].',
         '',
     ),
     ('nameservers-signed', NONE_SIGNED): (
-        'No nameserver that answered serves the zone [[signed]].',
+        f'No {CHECKED} serves the zone fully [[signed]].',
         {
-            PROBLEM: 'The [[ds]] in the [[parent]] tells [[validating]] to '
-            'expect [[signatures]]. They don\'t find any, so they treat the '
-            'zone as [[bogus]].',
-            WARNING: _NO_CHECK,
+            PROBLEM: f'The [[ds]] in the [[parent]] tells {VALIDATORS} to '
+            'expect a [[signed]] zone. A record or [[signature]] that they '
+            'need is missing on each of these, so they treat the zone as '
+            '[[bogus]] when they ask there.',
+            WARNING: NO_CHECK,
             INFO: 'That\'s how a zone without DNSSEC is meant to be.',
+            UNKNOWN: MAY_CHECK,
         },
     ),
     ('nameservers-signed', NOT_DELEGATED): (
@@ -530,15 +591,13 @@ FINDINGS = {
         '',
     ),
     ('nameservers-signed', SOME_SIGNED): (
-        'Some nameservers serve the zone [[signed]] and others don\'t.',
-        {
-            PROBLEM: _BOGUS + ' This happens when more than one DNS provider '
-            'serves the zone and not all of them sign it, or while signing is '
-            'being turned on or off.',
-            WARNING: _NO_CHECK + ' This happens when more than one DNS '
-            'provider serves the zone and not all of them sign it, or while '
-            'signing is being turned on or off.',
-        },
+        f'{ONE_SIGNED}, but at least one other doesn\'t serve it fully '
+        '[[signed]].',
+        _by_check(
+            f'{_VALIDATORS} treat the zone as [[bogus]] when they ask one that '
+            'doesn\'t.',
+            _MIXED_SIGNING,
+        ),
     ),
     ('chain', CANT_TELL): (
         'It isn\'t known whether the [[chain]] from the [[parent]] to the '
@@ -546,14 +605,15 @@ FINDINGS = {
         '',
     ),
     ('chain', FAILS): (
-        'The [[chain]] from the [[parent]] to the zone is broken.',
-        _BOGUS,
+        'The [[chain]] from the [[parent]] to the zone is broken on at least '
+        'one nameserver.',
+        REJECT_THERE,
     ),
     ('chain', FAILS_STRONGEST): (
         'The [[chain]] from the [[parent]] to the zone is broken for some '
         'resolvers.',
-        'When there are [[dss]] with different kinds of [[digests]], some '
-        'resolvers only use those of the strongest kind. There\'s a '
+        'When there are [[dss]] with different [[digest]] types, some '
+        'resolvers only use those of the strongest type. There\'s a '
         'nameserver where none of those works, and such resolvers treat the '
         'zone as [[bogus]] when they ask there.',
     ),
@@ -568,104 +628,108 @@ FINDINGS = {
         '',
     ),
     ('chain', VALIDATES): (
-        'The [[chain]] from the [[parent]] to the zone works.',
+        f'The [[chain]] from the [[parent]] to the zone works on every '
+        f'{CHECKED}.',
         '',
     ),
     ('dnskey-signature', CANT_TELL): (
         'It isn\'t known whether the zone\'s [[dnskeys]] are [[signed]] '
-        'correctly.',
+        f'correctly on every {SIGNED_THERE}.',
         '',
     ),
     ('dnskey-signature', INVALID): (
-        'The zone\'s [[dnskeys]] aren\'t [[signed]] correctly.',
-        {
-            PROBLEM: _BOGUS + ' If the zone\'s keys just changed, this can '
-            'pass by itself. If it doesn\'t, contact your DNS provider.',
-            WARNING: _NO_CHECK + ' If it doesn\'t pass by itself, contact '
-            'your DNS provider.',
-        },
+        'At least one nameserver has no correct [[signature]] over the '
+        'zone\'s [[dnskeys]] by a key that resolvers accept for this.',
+        _by_check(
+            REJECT_THERE,
+            'If the zone\'s keys just changed, this can pass by itself. If it '
+            'doesn\'t, contact your DNS provider.',
+        ),
     ),
     ('dnskey-signature', VALID): (
-        'The zone\'s [[dnskeys]] are [[signed]] correctly.',
+        'The zone\'s [[dnskeys]] have a correct [[signature]] on every '
+        f'{SIGNED_THERE}.',
         '',
     ),
     ('soa-signature', CANT_TELL): (
-        'It isn\'t known whether the zone\'s [[soa]] is [[signed]] correctly.',
+        'It isn\'t known whether the zone\'s [[soa]] is [[signed]] correctly '
+        f'on every {SIGNED_THERE}.',
         '',
     ),
     ('soa-signature', INVALID): (
-        'The zone\'s [[soa]] isn\'t [[signed]] correctly.',
-        {
-            PROBLEM: 'The rest of the zone likely isn\'t either. '
-            + _BOGUS
-            + ' If it doesn\'t pass by itself, contact your DNS provider.',
-            WARNING: 'The rest of the zone likely isn\'t either. '
-            + _NO_CHECK
-            + ' If it doesn\'t pass by itself, contact your DNS provider.',
-        },
+        'At least one nameserver has no correct [[signature]] over the '
+        'zone\'s [[soa]] by a key that resolvers accept for this.',
+        _by_check(
+            REJECT_THERE,
+            'The rest of the zone may have the same problem. If it doesn\'t '
+            'pass by itself, contact your DNS provider.',
+        ),
     ),
     ('soa-signature', VALID): (
-        'The zone\'s [[soa]] is [[signed]] correctly.',
+        f'The zone\'s [[soa]] has a correct [[signature]] on every '
+        f'{SIGNED_THERE}.',
         '',
     ),
     ('signature-algorithm', FORBIDDEN_ALGORITHM): (
-        'Some records are only [[signed]] with an [[algorithm]] that uses '
+        'Some records are only [[signed]] with an [[algorithm]] that '
+        'up-to-date resolvers don\'t use, and at least one of those uses '
         'SHA-1, which isn\'t safe any more.',
         {
-            PROBLEM: 'Up-to-date [[validating]] don\'t use such '
-            '[[signatures]]. The [[ds]] in the [[parent]] tells them to '
-            'expect others, so they treat the zone as [[bogus]].',
-            WARNING: 'Up-to-date [[validating]] don\'t use such '
-            '[[signatures]], so they don\'t protect the zone. Ask your DNS '
-            'provider whether it can sign with algorithm 13 (ECDSA P-256).',
+            PROBLEM: 'The [[ds]] in the [[parent]] tells them to expect '
+            f'another one. {REJECT_THERE}',
+            WARNING: 'Such [[signatures]] don\'t protect the zone. Ask your '
+            'DNS provider whether it can sign with algorithm 13 (ECDSA '
+            'P-256).',
         },
     ),
     ('signature-algorithm', UNSUPPORTED_ALGORITHM): (
         'Some records are only [[signed]] with an [[algorithm]] that '
-        'resolvers don\'t support.',
+        'resolvers aren\'t expected to support.',
         {
-            PROBLEM: 'The [[ds]] in the [[parent]] tells [[validating]] to '
-            'expect others, so they treat the zone as [[bogus]].',
+            PROBLEM: 'The [[ds]] in the [[parent]] tells them to expect '
+            f'another one. {REJECT_THERE}',
             WARNING: 'Such [[signatures]] don\'t protect the zone. Ask your '
             'DNS provider whether it can sign with algorithm 13 (ECDSA '
             'P-256).',
         },
     ),
     ('signature-validity', CANT_TELL): (
-        'It isn\'t known whether every record has a [[signature]] that\'s '
-        'valid now.',
+        'It isn\'t known whether every record that was checked has a '
+        '[[signature]] that\'s valid now.',
         '',
     ),
     ('signature-validity', CURRENT): (
-        'The zone\'s [[signatures]] are valid now.',
+        f'The [[signatures]] that were checked are valid now on every '
+        f'{SIGNED_THERE}.',
         '',
     ),
     ('signature-validity', EXPIRES_SOON): (
-        'Some of the zone\'s [[signatures]] expire soon.',
+        'Some of the [[signatures]] that were checked expire soon.',
         'DNS providers normally renew them well before that. Check again '
-        'tomorrow, and if they aren\'t renewed by then, contact your DNS '
-        'provider. When the [[parent]] has a [[ds]] for the zone, '
-        '[[validating]] reject the zone once they expire.',
+        'before the time that\'s listed, and contact your DNS provider if '
+        'they aren\'t renewed. Once one expires and that nameserver has no '
+        'other valid one for the same records, resolvers that use a [[ds]] '
+        'for the zone reject what it answers.',
     ),
     ('signature-validity', LEFTOVER): (
         'The zone has [[signatures]] that aren\'t valid now next to ones that '
         'are.',
-        'Resolvers only need one that\'s valid, so this does no harm.',
+        'Resolvers only need one that\'s valid, so this alone does no harm.',
     ),
     ('signature-validity', NOT_CURRENT): (
-        'Some records have no [[signature]] that\'s valid now.',
-        {
-            PROBLEM: _BOGUS + ' DNS providers normally renew signatures '
-            'before they expire. Contact yours, and make sure that this '
-            'computer\'s clock is right.',
-            WARNING: _NO_CHECK + ' DNS providers normally renew signatures '
-            'before they expire. Contact yours, and make sure that this '
-            'computer\'s clock is right.',
-        },
+        'At least one nameserver has records without a [[signature]] that\'s '
+        'valid now.',
+        _by_check(
+            REJECT_THERE,
+            'Make sure that this computer\'s clock is right first. DNS '
+            'providers normally renew signatures before they expire, so if it '
+            'is, contact yours.',
+        ),
     ),
     ('signature-validity', SOME_CURRENT): (
-        'The [[signatures]] that are correct are valid now.',
-        'There are records without a correct one, see the other results.',
+        'The [[signatures]] that are known to be correct are valid now.',
+        'There are records without one that\'s known to be, see the other '
+        'results.',
     ),
     ('dnskey-provider', CANT_TELL): (
         'The served [[dnskeys]] weren\'t compared with the keys that your DNS '
@@ -673,7 +737,8 @@ FINDINGS = {
         '',
     ),
     ('dnskey-provider', DIFFERENT): (
-        'The nameservers and your DNS provider don\'t have the same keys.',
+        'At least one nameserver doesn\'t have the same keys as your DNS '
+        'provider.',
         'That\'s normal for a short time after signing is turned on or the '
         'zone\'s keys change. If it lasts, some nameservers may belong to '
         'another DNS provider or not get updates.',
@@ -684,34 +749,49 @@ FINDINGS = {
         'Some providers don\'t. The other checks don\'t need it.',
     ),
     ('dnskey-provider', SAME): (
-        'The nameservers serve the keys that your DNS provider reports.',
+        f'Every {RETURNED_KEYS} has the same ones as your DNS provider, as far '
+        'as that reports them.',
         '',
     ),
     ('dnskey-consistent', DIFFERENT): (
-        'The nameservers serve different [[dnskeys]].',
+        'The nameservers that were seen serving the zone [[signed]] don\'t '
+        'have the same [[dnskeys]].',
         'That\'s normal for a short time after the zone\'s keys change. If '
-        'it lasts, some nameservers don\'t get updates, or more than one DNS '
-        'provider signs the zone.',
+        'it lasts, some nameservers may not get updates, or more than one DNS '
+        'provider may sign the zone.',
     ),
     ('dnskey-consistent', SAME): (
-        'The nameservers serve the same [[dnskeys]].',
+        f'Every {SIGNED_THERE} has the same [[dnskeys]].',
         '',
     ),
     ('dnskey-unusable', UNUSABLE_KEYS): (
-        'The zone has a [[dnskey]] that\'s malformed.',
-        'Resolvers ignore it, so it does no harm by itself. It\'s a mistake '
-        'that your DNS provider can fix.',
+        'At least one nameserver serves a [[dnskey]] that\'s malformed.',
+        'Resolvers ignore it, so it does no harm unless something depends on '
+        'that key. It\'s a mistake that your DNS provider can fix.',
     ),
 }
-#: For ``nameservers-answer`` when that's because no nameserver was asked.
-NOT_ASKED = (
-    'None of the zone\'s nameservers were asked.',
-    'The time for checking the zone ran out first. Try again later.',
+#: For ``nameservers-answer`` when none answered: when there was no address to
+#: ask, when the time ran out for all of them, and when at least one did answer
+#: but not for the zone.
+NO_ADDRESSES = (
+    'None of the zone\'s nameservers could be asked, because none of their '
+    'addresses are known.',
+    'Whether they work isn\'t known. Try again later.',
+)
+NOT_FINISHED = (
+    'Checking the zone\'s nameservers wasn\'t finished.',
+    'The time for checking the zone ran out first, so what they serve isn\'t '
+    'known. Try again later.',
+)
+NONE_SERVES = (
+    'None of the zone\'s nameservers answered for the zone.',
+    'At least one can be reached, but says that it doesn\'t serve the zone or '
+    'can\'t. If resolvers get the same answers, the zone doesn\'t work.',
 )
 TIME_RAN_OUT = 'The time for checking the zone ran out.'
 DELEGATION_ERROR = 'The error was: {error}.'
 NAME_DOESNT_EXIST = (
-    'The nameservers of {parent} say that the zone\'s name ' 'doesn\'t exist.'
+    'The nameservers of {parent} say that the zone\'s name doesn\'t exist.'
 )
 #: When all of the nameservers' IPv4 or IPv6 addresses are.
 NO_ROUTE_TO_FAMILY = (
@@ -719,54 +799,63 @@ NO_ROUTE_TO_FAMILY = (
     'computer. It may have no {family} connection.'
 )
 
-#: What a DS record is, going by the keys that are served.
+#: What a DS record is, going by the keys that are served. {servers} are the
+#: ones that it's so on, for those about a key that was seen.
 DS_REASONS = {
     DIGEST_MISMATCH: '{Ds} is wrong. A key with that [[tag]] and '
-    '[[algorithm]] is served, but the record\'s [[digest]] doesn\'t match '
-    'that key.',
+    '[[algorithm]] is served by {servers}, but the record\'s [[digest]] '
+    'doesn\'t match that key.',
     FORBIDDEN_ALGORITHM: '{Ds} isn\'t used by up-to-date resolvers. It\'s for '
     'a key with [[algorithm]] {ds_algorithm}, which uses SHA-1 and isn\'t '
     'safe any more.',
-    KEY_DOESNT_SIGN: '{Ds} doesn\'t work. It matches the key with [[tag]] '
-    '{keys}, but that key doesn\'t sign the zone\'s [[dnskeys]].',
+    KEY_DOESNT_SIGN: '{Ds} wasn\'t seen working. It matches the key with '
+    '[[tag]] {keys}, but that key doesn\'t sign the zone\'s [[dnskeys]] on '
+    '{servers}.',
     KEY_MISMATCH: '{Ds} is wrong. Its [[digest]] is that of the key with '
-    '[[tag]] {keys} and [[algorithm]] {key_algorithm}, but the record says '
-    '[[tag]] {ds_tag} and [[algorithm]] {ds_algorithm}.',
-    KEY_UNUSABLE: '{Ds} doesn\'t work. It matches the key with [[tag]] '
-    '{keys}, but resolvers don\'t use that key because {problem}.',
-    NO_DNSKEY: '{Ds} doesn\'t work. The nameservers don\'t serve any keys '
-    'that it could match.',
-    NO_MATCHING_KEY: '{Ds} is wrong. It\'s for a key with [[tag]] {ds_tag} '
-    'and [[algorithm]] {ds_algorithm}, and the zone\'s nameservers don\'t '
-    'serve that key. It may be for an old key, or for one at another DNS '
-    'provider.',
-    NO_SEP: '{Ds} works. It matches the key with [[tag]] {keys}, which '
-    'doesn\'t have the [[sep]].',
+    '[[tag]] {keys} and [[algorithm]] {key_algorithm} on {servers}, but the '
+    'record says [[tag]] {ds_tag} and [[algorithm]] {ds_algorithm}.',
+    KEY_UNUSABLE: '{Ds} wasn\'t seen working. It matches the key with [[tag]] '
+    '{keys} on {servers}, but resolvers don\'t use that key because '
+    '{problem}.',
+    NO_DNSKEY: f'{{Ds}} {NO_KEY_SEEN}. No nameserver that answered serves any '
+    'keys.',
+    NO_MATCHING_KEY: f'{{Ds}} {NO_KEY_SEEN}. It\'s for a key with [[tag]] '
+    '{ds_tag} and [[algorithm]] {ds_algorithm}, and no nameserver that '
+    'answered serves that key. It may be for an old key, or for one at '
+    'another DNS provider.',
+    NO_SEP: '{Ds} matches the key with [[tag]] {keys}, which signs the zone\'s '
+    '[[dnskeys]] on {servers}. That key doesn\'t have the [[sep]].',
     NOT_CHECKED: '{Ds} may work. It matches the key with [[tag]] {keys}, but '
     'there are too many [[signatures]] to check whether that key signs the '
-    'zone\'s [[dnskeys]].',
+    'zone\'s [[dnskeys]] on {servers}.',
     SHA1_DIGEST: '{Ds} has a SHA-1 [[digest]], which isn\'t safe any more.',
-    SIGNATURE_INVALID: '{Ds} doesn\'t work. It matches the key with [[tag]] '
-    '{keys}, but that key\'s [[signature]] over the zone\'s [[dnskeys]] is '
-    'wrong.',
-    SIGNATURE_NOT_CURRENT: '{Ds} doesn\'t work. It matches the key with '
+    SIGNATURE_INVALID: '{Ds} wasn\'t seen working. It matches the key with '
     '[[tag]] {keys}, but that key\'s [[signature]] over the zone\'s '
-    '[[dnskeys]] isn\'t valid now.',
-    SUPERSEDED_DIGEST_TYPE: '{Ds} isn\'t used. It has a SHA-1 [[digest]], '
-    'and resolvers ignore those next to a [[ds]] with a stronger one.',
-    UNKNOWN_DIGEST_TYPE: '{Ds} can\'t be checked here. It has [[digest]] type '
-    '{ds_digest_type}, which some resolvers may still use.',
-    UNSUPPORTED_ALGORITHM: '{Ds} isn\'t used by resolvers. It\'s for a key '
-    'with [[algorithm]] {ds_algorithm}, which they don\'t support.',
+    '[[dnskeys]] is wrong on {servers}.',
+    SIGNATURE_NOT_CURRENT: '{Ds} wasn\'t seen working. It matches the key '
+    'with [[tag]] {keys}, but that key\'s [[signature]] over the zone\'s '
+    '[[dnskeys]] isn\'t valid now on {servers}.',
+    SUPERSEDED_DIGEST_TYPE: '{Ds} isn\'t used by up-to-date resolvers. It has '
+    'a SHA-1 [[digest]], and they ignore those next to a [[ds]] with a '
+    'stronger one.',
+    UNKNOWN_DIGEST_TYPE: '{Ds} can\'t be checked on this computer. It has '
+    '[[digest]] type {ds_digest_type}, which some resolvers may use.',
+    UNSUPPORTED_ALGORITHM: '{Ds} isn\'t used by up-to-date resolvers. It\'s '
+    'for a key with [[algorithm]] {ds_algorithm}, which they aren\'t expected '
+    'to support.',
     UNVERIFIABLE: '{Ds} may work. It matches the key with [[tag]] {keys}, '
-    'but that key\'s [[signature]] can\'t be checked on this computer.',
-    WORKS: '{Ds} works. It matches the key with [[tag]] {keys}.',
-    WORKS_ON_SOME: '{Ds} is only known to work on some nameservers, those '
-    'that serve the key with [[tag]] {keys} and sign with it.',
+    'but that key\'s [[signature]] can\'t be checked on this computer, on '
+    '{servers}.',
+    WORKS: '{Ds} matches the key with [[tag]] {keys}, which signs the zone\'s '
+    '[[dnskeys]] on {servers}.',
+    WORKS_ON_SOME: '{Ds} is only known to work on some nameservers. It '
+    'matches the key with [[tag]] {keys}, which signs the zone\'s [[dnskeys]] '
+    'on {servers}.',
 }
 WITHOUT_SEP = 'That key doesn\'t have the [[sep]].'
 
-#: What it is on servers where no other DS record is known to work either.
+#: What it is on servers where no other DS record is known to work either. Each
+#: is under the line about the DS record that it's for.
 DS_ON_SERVERS = {
     DIGEST_MISMATCH: '{Servers}: it\'s wrong there, a key with its [[tag]] '
     'and [[algorithm]] is served, but its [[digest]] doesn\'t match that key.',
@@ -788,6 +877,11 @@ DS_ON_SERVERS = {
     UNVERIFIABLE: '{Servers}: it isn\'t known whether it works there, its '
     'key\'s [[signature]] can\'t be checked on this computer.',
 }
+#: The same for the ones whose keys weren't seen, or not at every address.
+DS_UNSEEN = (
+    '{Servers}: it isn\'t known whether it works there, not all of the keys '
+    'that are served there were seen.'
+)
 
 #: Why resolvers don't use a key.
 KEY_PROBLEMS = {
@@ -797,7 +891,8 @@ KEY_PROBLEMS = {
     'more',
     NOT_ZONE_KEY: 'it isn\'t marked as a key for signing zones',
     REVOKED: 'it\'s marked as revoked',
-    UNSUPPORTED_ALGORITHM: 'they don\'t support its [[algorithm]]',
+    UNSUPPORTED_ALGORITHM: 'they aren\'t expected to support its '
+    '[[algorithm]]',
 }
 KEY_UNUSED = (
     '{Servers}: resolvers don\'t use the key with [[tag]] {keys} because '
@@ -816,31 +911,33 @@ PROVIDER_NOT_REPORTING = '{provider} didn\'t report any keys for the zone.'
 KEYS_SERVED = '{Servers}: keys with [[tag]] {keys}.'
 
 _SIGNATURE = {
-    INVALID: '{Servers}: no [[signature]] is correct.',
+    INVALID: '{Servers}: no [[signature]] by a key that resolvers accept for '
+    'this is correct.',
     NO_KEY: '{Servers}: there\'s no [[signature]] by a key that resolvers '
     'accept for this.',
     NOT_CHECKED: '{Servers}: there are too many [[signatures]] to check.',
-    UNVERIFIABLE: '{Servers}: the [[signature]] can\'t be checked on this '
+    UNVERIFIABLE: '{Servers}: a [[signature]] can\'t be checked on this '
     'computer.',
 }
+_UNSIGNED = 'a record or [[signature]] that a [[signed]] zone has is missing'
 #: What's up with servers, by check and reason.
 SERVER_REASONS = {
     'chain': {
         CHECK_LIMIT: '{Servers}: there are too many [[signatures]] to check '
         'them all.',
-        DNSKEY_SIGNATURE: '{Servers}: a [[ds]] matches a key, but that key '
-        'has no [[signature]] over the zone\'s [[dnskeys]] that\'s correct '
-        'and valid now.',
-        DS_DIGEST_TYPE: '{Servers}: there\'s a [[ds]] with a kind of '
-        '[[digest]] that can\'t be checked here.',
-        NO_MATCHING_KEY: '{Servers}: no usable key matches a [[ds]] in the '
-        '[[parent]].',
+        DNSKEY_SIGNATURE: '{Servers}: a [[ds]] matches a key, but no key that '
+        'one matches has a [[signature]] over the zone\'s [[dnskeys]] that\'s '
+        'correct and valid now.',
+        DS_DIGEST_TYPE: '{Servers}: there\'s a [[ds]] with a [[digest]] type '
+        'that can\'t be checked on this computer.',
+        NO_MATCHING_KEY: '{Servers}: no usable key matches a [[ds]] that '
+        'resolvers use.',
         NOT_ANSWERED: '{Servers}: there aren\'t enough answers to tell.',
         SIGNATURE_UNVERIFIABLE: '{Servers}: a [[signature]] can\'t be '
         'checked on this computer.',
         SOA_SIGNATURE: '{Servers}: the zone\'s [[soa]] has no [[signature]] '
-        'that\'s correct and valid now.',
-        UNSIGNED: '{Servers}: the zone isn\'t [[signed]].',
+        'by a usable key that\'s correct and valid now.',
+        UNSIGNED: f'{{Servers}}: {_UNSIGNED}.',
     },
     'dnskey-signature': _SIGNATURE,
     'nameservers-signed': {
@@ -851,17 +948,27 @@ SERVER_REASONS = {
     },
     'soa-signature': _SIGNATURE,
 }
+#: For ``chain``, on servers that are only known to fail with the DS records of
+#: the strongest digest type. The other reasons don't depend on those.
+STRONGEST_REASONS = {
+    DNSKEY_SIGNATURE: '{Servers}: a [[ds]] of the strongest [[digest]] type '
+    'matches a key, but no key that one matches has a [[signature]] over the '
+    'zone\'s [[dnskeys]] that\'s correct and valid now.',
+    NO_MATCHING_KEY: '{Servers}: no usable key matches a [[ds]] of the '
+    'strongest [[digest]] type.',
+}
 
 #: What's up with nameservers.
 NAMESERVER_REASONS = {
-    LAME: '{Servers}: not set up to serve the zone ({error}).',
+    LAME: '{Servers}: didn\'t answer for the zone ({error}).',
     NAMESERVER_ERROR: 'Nameserver {name}: not every address may have been '
     'checked ({error}).',
     NO_ANSWER: '{Servers}: at least one query wasn\'t answered ({error}).',
     NOT_ON_ALL: 'Nameserver {name} is in the [[delegation]], but not in the '
     'NS records on every nameserver. It\'s in those on {servers}.',
     ONLY_AT_PARENT: 'Nameserver {name} is in the [[delegation]], but not in '
-    'the zone\'s own NS records.',
+    'the zone\'s own NS records on any '
+    f'{RETURNED_NS}.',
     ONLY_IN_ZONE: 'Nameserver {name} isn\'t in the [[delegation]], but it\'s '
     'in the zone\'s own NS records on {servers}.',
     UNCHECKED: '{Servers}: not fully checked ({error}).',
@@ -889,22 +996,32 @@ SIGNATURE_REASONS = {
 #: Whether DS records can be published as a zone's first, what that means.
 FIRST_DS_GO = (
     'You can publish {these} in the [[parent]], usually through your '
-    'registrar. Every nameserver is ready for it.',
-    'Once it\'s published, [[validating]] check the zone\'s [[signatures]] '
-    'and refuse forged answers. From then on the zone has to stay '
-    '[[signed]], or it stops working for people who use those resolvers.',
+    f'registrar. The zone is ready for it {EVERYWHERE}.',
+    f'Once {{one}} is published, {VALIDATORS} check the zone\'s '
+    '[[signatures]] and refuse forged answers. From then on the zone has to '
+    'stay [[signed]], or it stops working for people who use those resolvers.',
 )
 FIRST_DS_BLOCKED = (
-    'The zone isn\'t ready for a [[ds]] in the [[parent]] yet.',
+    'The zone isn\'t known to be ready for a [[ds]] in the [[parent]] yet.',
     'If one is published before this is sorted out, the zone may stop working '
     'for people who use [[validating]].',
+)
+#: When the only thing in the way is that the delegation can't be seen, which
+#: isn't something to sort out.
+FIRST_DS_SHARED = (
+    'This check can\'t confirm that the zone is ready for a [[ds]] in the '
+    '[[parent]].',
+    'Nothing else was found in the way. Compare the nameservers that are set '
+    'at your registrar with the zone\'s own [[ns]]. If they\'re the same, all '
+    'of them were checked.',
 )
 
 #: What's in the way of a first DS record.
 BLOCKERS = {
-    ALGORITHM_NOT_SIGNED: '{Servers}: the zone\'s [[soa]] isn\'t [[signed]] '
-    'with [[algorithm]] {ds_algorithm}, which is the one of {ds}. Resolvers '
-    'that only support that one reject the zone.',
+    ALGORITHM_NOT_SIGNED: '{Servers}: the zone\'s [[soa]] has no '
+    '[[signature]] with [[algorithm]] {ds_algorithm}, the one of {ds}, that\'s '
+    'correct and valid now. Resolvers that only support that algorithm would '
+    'reject the zone.',
     CHECK_LIMIT: '{Servers}: there are too many [[signatures]] to check '
     'them all.',
     DELEGATION_UNKNOWN: 'The zone\'s [[delegation]] couldn\'t be looked up, '
@@ -921,7 +1038,7 @@ BLOCKERS = {
     'up-to-date resolvers don\'t use it.',
     INCOMPLETE: 'Not every nameserver was fully checked at every address. If '
     'one of the others doesn\'t serve the zone [[signed]] with the same keys, '
-    'a [[ds]] breaks the zone there.',
+    'a [[ds]] can break the zone there.',
     KEYS_NOT_SHARED: '{Servers}: the zone\'s [[soa]] has no [[signature]] '
     'that\'s known to be good with the keys on {keys_from}. Resolvers may '
     'keep the keys from there and use them for answers from here.',
@@ -938,11 +1055,12 @@ BLOCKERS = {
     SIGNATURE_UNVERIFIABLE: '{Servers}: a [[signature]] that {ds} depends on '
     'can\'t be checked on this computer.',
     UNKNOWN_DIGEST_TYPE: '{Ds} has [[digest]] type {ds_digest_type}, which '
-    'can\'t be checked here. Use one with SHA-256 (digest type 2) instead.',
-    UNSIGNED: '{Servers}: the zone isn\'t [[signed]] there. With a [[ds]], '
-    '[[validating]] that ask there reject it.',
+    'can\'t be checked on this computer. Use one with SHA-256 (digest type 2) '
+    'instead.',
+    UNSIGNED: f'{{Servers}}: {_UNSIGNED}. With a [[ds]], [[validating]] that '
+    'ask there reject the zone.',
     UNSUPPORTED_ALGORITHM: '{Ds} is for a key with [[algorithm]] '
-    '{ds_algorithm}, which resolvers don\'t support.',
+    '{ds_algorithm}, which resolvers aren\'t expected to support.',
 }
 #: Added when it's about using the keys that other servers serve.
 WITH_KEYS_FROM = (
@@ -952,10 +1070,24 @@ WITH_KEYS_FROM = (
 #: Added to KEYS_NOT_SHARED when it's only so for the algorithm of a DS record.
 FOR_ALGORITHM = 'It takes one with [[algorithm]] {ds_algorithm} for {ds}.'
 
+#: What's filled in or put around that.
+AND = 'and'
+NAMESERVER = 'nameserver'
+NAMESERVERS = 'nameservers'
+FAMILY_ADDRESSES = 'the nameservers\' {family} addresses'
+DS_RECORD = 'the DS record {record}'
+#: By whether there's only one.
+DS_COUNT = {False: '{count} DS records', True: '{count} DS record'}
+THESE = {False: 'these DS records', True: 'this DS record'}
+ONE = {False: 'one', True: 'it'}
+ERROR_UNKNOWN = 'the reason isn\'t known'
+#: For something that has no text, which tests see to that there isn't.
+MISSING = 'There\'s no explanation for this: {key}.'
+
 #: The heading of a first DS record's part, by whether it's a go.
 FIRST_DS_TITLES = {False: 'First DS: no go', True: 'First DS: go'}
 #: The status of a zone that something went wrong with.
-NOT_CHECKED = 'Not checked'
+ZONE_NOT_CHECKED = 'Not checked'
 #: What went wrong when a DS record can't be read, and where that one is from.
 INVALID_DS = 'the DS record "{record}" from {source} isn\'t valid: {error}'
 FROM_PARENT = 'the parent zone'

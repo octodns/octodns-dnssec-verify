@@ -9,6 +9,7 @@ from dataclasses import FrozenInstanceError, asdict, replace
 from importlib.util import find_spec
 from itertools import product
 from json import dumps
+from os import environ
 from pathlib import Path
 from string import Formatter
 from unittest import SkipTest, TestCase
@@ -18,7 +19,16 @@ import dns.exception
 import dns.name
 
 # this imports dns.dnssec too, without the warnings that it gives
-from helpers import SIGNED_SOA, ds_for, make_key, sign
+from helpers import (
+    DNSKEY_RRSIG_KSK,
+    KSK_TEXT,
+    SIGNED_SOA,
+    SOA_RRSIG_ZSK,
+    ZSK_TEXT,
+    ds_for,
+    make_key,
+    sign,
+)
 
 if find_spec('octodns.dnssec') is None:
     # script/coverage still fails without it, nothing here can go unnoticed
@@ -29,6 +39,7 @@ from observations import (
     ADDR1,
     ADDR2,
     DAY,
+    EXPIRATION,
     GOST_DS,
     INCEPTION,
     KSK_DS,
@@ -118,9 +129,18 @@ class TestGolden(TestCase):
     maxDiff = None
 
     def assert_golden(self, name, evaluation):
+        path = GOLDEN / f'{name}.txt'
+        text = '\n'.join(lines(explain(evaluation))) + '\n'
+        if environ.get('UPDATE_GOLDEN'):
+            path.write_text(text)
+        self.assertEqual(path.read_text(), text)
+
+    def test_files(self):
+        # there are none that no test looks at
+        source = Path(__file__).read_text()
         self.assertEqual(
-            (GOLDEN / f'{name}.txt').read_text(),
-            '\n'.join(lines(explain(evaluation))) + '\n',
+            set(re.findall(r'assert_golden\(\s*\'([a-z0-9-]+)\'', source)),
+            {path.stem for path in GOLDEN.iterdir()},
         )
 
     def test_secure(self):
@@ -147,6 +167,53 @@ class TestGolden(TestCase):
         self.assert_golden(
             'broken-strongest',
             look_up(ns1(), ns2(), parent_ds=(KSK_DS, WRONG_SHA384)),
+        )
+
+    def test_broken_no_ipv6(self):
+        self.assert_golden(
+            'broken-no-ipv6',
+            look_up(
+                ns1(),
+                ns2(),
+                no_route(NS1, '2001:db8::1'),
+                no_route(NS2, '2001:db8::2'),
+                parent_ds=(OTHER_DS,),
+            ),
+        )
+
+    def test_broken_partly_seen(self):
+        # one server says that the DS record is for a key that it hasn't, the
+        # other one didn't get to say
+        self.assert_golden(
+            'broken-partly-seen',
+            look_up(
+                ns1(),
+                failed(NO_ANSWER, name=NS2, address=ADDR2, error='timed out'),
+                parent_ds=(OTHER_DS,),
+            ),
+        )
+
+    def test_insecure(self):
+        self.assert_golden(
+            'insecure',
+            look_up(
+                unsigned(ns=BOTH),
+                unsigned(name=NS2, address=ADDR2, ns=BOTH),
+                parent_ds=(),
+                candidates=(),
+            ),
+        )
+
+    def test_insecure_no_ipv6(self):
+        self.assert_golden(
+            'insecure-no-ipv6',
+            look_up(
+                unsigned(ns=BOTH),
+                unsigned(name=NS2, address=ADDR2, ns=BOTH),
+                no_route(NS1, '2001:db8::1'),
+                no_route(NS2, '2001:db8::2'),
+                parent_ds=(),
+            ),
         )
 
     def test_pending_go(self):
@@ -228,43 +295,68 @@ def constants(module, *functions):
 
 
 def finding_codes(module):
-    # each check's codes: what's assigned to code, or passed for it
+    # each check's codes and the statuses that they come with, from what's
+    # passed to Finding or assigned to status and code before that
     tree = ast.parse(Path(module.__file__).read_text())
-    ret = set()
+    ret = {}
     ids = {'_check_signature': ('dnskey-signature', 'soa-signature')}
+
+    def named(node, assigned):
+        # the constants that an expression can be
+        if isinstance(node, ast.IfExp):
+            return named(node.body, assigned) | named(node.orelse, assigned)
+        if isinstance(node, ast.Call):
+            assert node.func.id == '_severity'
+            return {checks.PROBLEM, checks.WARNING}
+        if node.id.isupper():
+            return {getattr(module, node.id)}
+        return {v for n in assigned[node.id] for v in named(n, assigned)}
+
     for function in tree.body:
         if not isinstance(function, ast.FunctionDef):
             continue
-        codes = []
+        found = []
+        assigned = {'status': [], 'code': []}
         checks_ = set()
         for node in ast.walk(function):
             if isinstance(node, ast.Call) and (
                 getattr(node.func, 'id', None) == 'Finding'
             ):
-                check, _, code = node.args[:3]
+                check, status, code = node.args[:3]
                 checks_.update(
                     [check.value]
                     if isinstance(check, ast.Constant)
                     else ids[function.name]
                 )
-                codes.append(code)
+                if getattr(code, 'id', None) != 'code':
+                    found.append((status, code))
+                elif getattr(status, 'id', None) != 'status':
+                    found += [(status, c) for c in assigned['code']]
             elif isinstance(node, ast.Assign):
                 (target,) = node.targets
                 if isinstance(target, ast.Tuple) and (
                     [getattr(e, 'id', None) for e in target.elts]
                     == ['status', 'code']
                 ):
-                    codes.append(node.value.elts[1])
-                elif getattr(target, 'id', None) == 'code':
-                    # not what it depends on
-                    codes += [node.value.body, node.value.orelse]
-        names = {n.id for c in codes for n in ast.walk(c) if hasattr(n, 'id')}
-        ret |= {
-            (check, getattr(module, name))
-            for check in checks_
-            for name in names - {'code'}
-        }
+                    found.append(node.value.elts)
+                elif getattr(target, 'id', None) in assigned:
+                    assigned[target.id].append(node.value)
+        # the last one has them apart, its status is the same for its codes
+        if assigned['code'] and assigned['status']:
+            found += product(assigned['status'], assigned['code'])
+        for check, (status, code) in product(checks_, found):
+            for name in named(code, assigned):
+                ret.setdefault((check, name), set()).update(
+                    named(status, assigned)
+                )
     return ret
+
+
+def rendered(template):
+    # what's left of a text without anything to fill in, to look for in others
+    return re.sub(
+        r'\[\[(\w+)\]\]', lambda match: texts.TERMS[match[1]][0], template
+    ).lower()
 
 
 class TestVocabulary(TestCase):
@@ -274,9 +366,17 @@ class TestVocabulary(TestCase):
     '''
 
     def test_findings(self):
-        codes = finding_codes(checks) | finding_codes(provider)
+        codes = {**finding_codes(checks), **finding_codes(provider)}
         self.assertGreater(len(codes), 50)
-        self.assertEqual(codes, set(texts.FINDINGS))
+        self.assertEqual(set(codes), set(texts.FINDINGS))
+        for key, (_, meaning) in texts.FINDINGS.items():
+            if isinstance(meaning, dict):
+                # UNKNOWN is another one of those for a warning
+                self.assertEqual(
+                    codes[key], {*meaning} - {validate.UNKNOWN}, key
+                )
+            else:
+                self.assertEqual(1, len(codes[key]), key)
         self.assertEqual(set(checks.STATUSES), set(texts.FINDING_STATUSES))
 
     def test_ds_reasons(self):
@@ -337,6 +437,27 @@ class TestVocabulary(TestCase):
             },
             set(texts.SIGNATURE_REASONS),
         )
+        # what the details of these have is among those
+        statuses = {checks.PASSED, checks.SKIPPED, checks.WARNING, checks.INFO}
+        self.assertEqual(
+            {validate.INVALID, validate.NO_KEY},
+            constants(checks, '_check_signature')
+            - {*statuses, checks.CANT_TELL, validate.VALID},
+        )
+        self.assertEqual(
+            {validate.FORBIDDEN_ALGORITHM, validate.UNSUPPORTED_ALGORITHM},
+            constants(checks, 'check_signature_algorithm') - statuses,
+        )
+        self.assertEqual(
+            {checks.NOT_ON_ALL, checks.ONLY_AT_PARENT, checks.ONLY_IN_ZONE},
+            constants(checks, 'check_delegation')
+            - statuses
+            - {code for check, code in texts.FINDINGS if check == 'delegation'},
+        )
+        self.assertEqual(
+            {validate.DNSKEY_SIGNATURE, validate.NO_MATCHING_KEY},
+            set(texts.STRONGEST_REASONS),
+        )
         self.assertEqual(
             {
                 LAME,
@@ -394,11 +515,34 @@ class TestVocabulary(TestCase):
             constants(verdict, '_unverified_reasons') - {validate.UNKNOWN},
             reasons[verdict.UNVERIFIED],
         )
-        for status, found in reasons.items():
-            for reason in found:
-                self.assertIn(reason, texts.VERDICT_REASONS)
-                if status != verdict.PENDING:
-                    self.assertIn((status, reason), texts.VERDICTS)
+        self.assertLessEqual(
+            constants(verdict, '_pending_reasons') - {validate.VALID}
+            | {'signature-validity'},
+            reasons[verdict.PENDING],
+        )
+        # those that any status can have, and the ones that are only ever
+        # told by the summary aren't in there
+        notes = constants(verdict, '_notes')
+        self.assertEqual({checks.FAMILY_UNREACHABLE}, notes)
+        self.assertEqual(
+            set().union(*reasons.values()) | notes, set(texts.VERDICT_REASONS)
+        )
+        self.assertEqual(
+            reasons[verdict.UNVERIFIED],
+            {
+                reason
+                for status, reason in texts.VERDICTS
+                if status == verdict.UNVERIFIED
+            },
+        )
+        self.assertEqual(
+            {None},
+            {
+                reason
+                for status, reason in texts.VERDICTS
+                if status == verdict.PENDING
+            },
+        )
         single = constants(verdict, '_status') - statuses
         single -= {validate.FAILS, validate.UNSUPPORTED_ALGORITHM}
         self.assertEqual(
@@ -487,7 +631,7 @@ class TestVocabulary(TestCase):
         for reason, template in texts.DS_REASONS.items():
             allowed = set(always)
             if reason not in (checks.NO_DNSKEY, validate.NO_MATCHING_KEY):
-                allowed |= {'keys', 'key_algorithm'}
+                allowed |= {'keys', 'key_algorithm', 'servers'}
             if reason == checks.KEY_UNUSABLE:
                 allowed.add('problem')
             self.assertLessEqual(fields(template), allowed, reason)
@@ -541,37 +685,270 @@ class TestVocabulary(TestCase):
         self.assertIn('nope', text.summary)
         self.assertEqual('', text.meaning)
 
-    def test_fallback_isnt_used(self):
-        # over all that servers can do and DS records there can be
+    def test_scope(self):
+        # what's said of every nameserver is said of ones that are known
+        scoped = [
+            rendered(f'every {scope}')
+            for scope in (
+                texts.CHECKED,
+                texts.SIGNED_THERE,
+                texts.ASKED,
+                texts.RETURNED_KEYS,
+                texts.RETURNED_NS,
+            )
+        ] + [rendered(texts.EVERYWHERE)]
+        for template in self.templates():
+            for sentence in rendered(template).split('. '):
+                for scope in scoped:
+                    sentence = sentence.replace(scope, '')
+                if re.search(r'(every|all \w+ \w*) ?nameserver', sentence):
+                    # or it isn't so, or has to be
+                    self.assertRegex(sentence, r'not |n\'t |needs |has to ')
+        # there's one word for these
+        for template in (*self.templates(), *map(str, texts.GLOSSARY.values())):
+            self.assertNotRegex(
+                template, r'kinds? of \[?\[?digest|checked here'
+            )
+
+
+class TestClaims(TestCase):
+    '''
+    Over all that servers can do and DS records there can be: there's always an
+    explanation, and it says no more than what's known.
+    '''
+
+    @classmethod
+    def setUpClass(cls):
         tests = verdict_tests.TestAgainstOracle
         tests.setUpClass()
         grid = tests()
-        servers = [observed for observed, _ in grid.servers().values()]
-        ds_sets = grid.ds_sets()
-        # one that's fine, one with an algorithm that isn't to be used, and one
-        # that isn't signed
-        firsts = [grid.servers()[name][0] for name in ('a', '5', 'unsigned')]
+        cls.servers = {
+            k: observed for k, (observed, _) in grid.servers().items()
+        }
+        cls.ds_sets = grid.ds_sets()
 
+    def evaluations(self):
+        # one that's fine, one with an algorithm that isn't to be used, one
+        # that isn't signed and one that isn't known
+        for i, (first, second, parent_ds) in enumerate(
+            product(
+                ('a', '5', 'unsigned', 'away'),
+                self.servers,
+                ((), None, *self.ds_sets),
+            )
+        ):
+            servers = [
+                replace(self.servers[first], name=NS1, address=ADDR1),
+                replace(self.servers[second], name=NS2, address=ADDR2),
+            ]
+            kwargs = {}
+            # whatever else there is, in turn
+            if i % 7 == 1:
+                kwargs['nameserver_errors'] = {NS3: 'it has no addresses'}
+            elif i % 7 == 3:
+                kwargs['delegation'] = Delegation(PARENT, [NS1], {}, True)
+            elif i % 7 == 5:
+                servers += [no_route(NS1, 'fd00::1'), no_route(NS2, 'fd00::2')]
+            yield look_up(
+                *servers,
+                parent_ds=parent_ds,
+                candidates=self.ds_sets[i % len(self.ds_sets)],
+                **kwargs,
+            )
+        # what the servers of the grid don't have
+        old = ns1(
+            soa_rrsigs=(
+                SOA_RRSIG_ZSK,
+                SOA_RRSIG_ZSK.replace('20260131000000', '20260102000000'),
+            )
+        )
+        odd = None, make_key()[1].replace(protocol=4)
+        lame = failed(LAME, error='it answered with REFUSED')
+        late = {'status': UNCHECKED, 'error': OUT_OF_TIME}
+        unsupported = SOA_RRSIG_ZSK.replace('13', '17', 1)
+        for args, kwargs in (
+            ((), {}),
+            ((ns1(), ns2()), {'parent_ds': (KSK_DS, ZSK_DS)}),
+            ((ns1(), ns2()), {'parent_ds': (KSK_DS.replace(' 13 ', ' 77 '),)}),
+            ((old,), {}),
+            ((ns1(soa_rrsigs=(unsupported,)),), {}),
+            ((ns1(soa_rrsigs=(unsupported,)),), {'parent_ds': ()}),
+            ((ns1(ns=answer('NS', (), ())),), {}),
+            ((ns1(), ns2(address='10.3.0.9'), ns2(**late, ns=None)), {}),
+            ((ns1(), ns2(**late, ns=None)), {'budget_exhausted': True}),
+            ((failed(**late),), {'budget_exhausted': True}),
+            ((lame,), {}),
+            ((ns1(), lame), {}),
+            ((), {'servers': (), 'nameserver_errors': {NS1: 'timed out'}}),
+            ((server(dnskeys=(KSK_TEXT, ZSK_TEXT, odd[1].to_text())),), {}),
+            ((ns1(dnskey_rrsigs=()),), {}),
+            ((), not_delegated(True)),
+            ((), not_delegated(False)),
+            (
+                (),
+                {**not_delegated(True), 'delegation_error': Exception('nope')},
+            ),
+        ):
+            for ds in (kwargs.get('parent_ds', (KSK_DS,)), None):
+                yield look_up(
+                    *args,
+                    **{**kwargs, 'parent_ds': ds, 'candidates': (KSK_DS,)},
+                )
+        with verdict_tests.no_cryptography():
+            for ds in ((KSK_DS,), ()):
+                yield look_up(ns1(), ns2(), parent_ds=ds, candidates=(KSK_DS,))
+
+    def test_claims(self):
         def lookup(table, key):
             return table[key]
 
         seen = set()
         with patch('octodns_dnssec_verify.explain._lookup', lookup):
-            for first, second, parent_ds in product(
-                firsts, servers, ((), None, *ds_sets)
-            ):
-                second = replace(second, name=NS2, address=ADDR2)
-                evaluation = look_up(
-                    first,
-                    second,
-                    parent_ds=parent_ds,
-                    candidates=ds_sets[len(seen) % len(ds_sets)],
-                )
+            for evaluation in self.evaluations():
                 found = explain(evaluation)
                 text = '\n'.join(lines(found))
-                self.assertNotRegex(text, r'\[\[|\]\]|[{}]|None|\.\.$')
+                self.assertNotRegex(
+                    text, r'\[\[|\]\]|[{}]|\bNone\b(?! of)|\.\.$'
+                )
+                self.assertEqual(text, text.replace('  - \n', ''))
                 seen.update((f.check, f.code) for f in found.findings)
-        self.assertGreater(len(seen), 35)
+                with self.subTest(text=text):
+                    self.assert_claims(evaluation, found)
+                    self.assert_chain(evaluation, found)
+                    self.assert_ds(evaluation, found)
+        # everything that a check can find is in there
+        self.assertEqual(
+            {key for key in texts.FINDINGS if key[0] != 'dnskey-provider'}, seen
+        )
+
+    def assert_claims(self, evaluation, found):
+        facts = evaluation.facts
+        aside = {id(s) for s in facts.set_aside}
+        counted = [s for s in facts.servers if id(s) not in aside]
+        checked = [s for s in facts.servers if s.signed is not None]
+        both = [
+            {s.any_digest.outcome, s.strongest_digest.outcome} for s in checked
+        ]
+        fails = [s.any_digest.outcome == validate.FAILS for s in checked]
+        signed = [s.signed for s in checked]
+        problems = {ds.problem for ds in facts.ds or ()}
+        unknown = facts.ds is None or (
+            None not in problems and validate.UNKNOWN_DIGEST_TYPE in problems
+        )
+        go = found.first_ds is not None and found.first_ds.go
+        covered = facts.complete and not facts.observation.shared
+        everywhere = covered and (
+            go
+            or all(
+                s.strongest_digest.outcome == validate.VALIDATES
+                for s in counted
+            )
+        )
+        claims = {
+            texts.EVERYWHERE: everywhere,
+            texts.ACCEPT_CHECKED: checked
+            and all(outcomes == {validate.VALIDATES} for outcomes in both),
+            texts.REJECT_CHECKED: checked and all(fails),
+            texts.REJECT_THERE: any(fails),
+            texts.ZONE_IS_SIGNED: all(s.signed for s in counted),
+            f'every {texts.CHECKED} serves the zone [[signed]]': all(signed),
+            f'no {texts.CHECKED}': not any(signed),
+            texts.ONE_SIGNED: any(signed),
+            texts.NONE_SEEN_SIGNED: not any(signed) and facts.ds == (),
+            texts.NO_CHECK: not unknown and None not in problems,
+            texts.MAY_CHECK: unknown,
+            texts.NO_KEY_SEEN: any(
+                not s.keys
+                or not any(m.server is s.observation for m in ds.matches)
+                for ds in facts.ds or ()
+                for s in facts.servers
+            ),
+        }
+        first = found.first_ds
+        for part in (
+            found.verdict,
+            *found.findings,
+            *([first] if first else []),
+        ):
+            said = ' '.join(
+                (
+                    part.summary,
+                    part.meaning if part is not found.verdict else '',
+                    *part.details,
+                )
+            ).lower()
+            for claim, holds in claims.items():
+                if rendered(claim) in said:
+                    self.assertTrue(holds, claim)
+
+    def assert_chain(self, evaluation, found):
+        # each server has what it is there and nothing else, what isn't known
+        # isn't told as a failure
+        details = [f.details for f in found.findings if f.check == 'chain']
+        facts = evaluation.facts
+        if not details or facts.any_digest == validate.INSECURE:
+            return
+        aside = {id(s) for s in facts.set_aside}
+        for server_ in facts.servers:
+            any_, strongest = server_.any_digest, server_.strongest_digest
+            address = server_.observation.address
+            told = [line for line in details[0] if address in line]
+            if strongest.outcome == validate.VALIDATES or id(server_) in aside:
+                self.assertEqual([], told)
+                continue
+            if any_.outcome == validate.FAILS:
+                expected = texts.SERVER_REASONS['chain'][any_.reason]
+            elif strongest.outcome == validate.FAILS:
+                expected = texts.STRONGEST_REASONS[strongest.reason]
+            else:
+                expected = texts.SERVER_REASONS['chain'][strongest.reason]
+            if server_.observation.no_route:
+                continue
+            (line,) = told
+            self.assertTrue(
+                line.lower().endswith(rendered(expected)[len('{servers}') :]),
+                (line, expected),
+            )
+
+    def assert_ds(self, evaluation, found):
+        # where a DS record doesn't work or may not is told with that one
+        facts = evaluation.facts
+        texts_ = [f for f in found.findings if f.check == 'parent-ds-keys']
+        for finding_, text in zip(
+            (f for f in evaluation.findings if f.check == 'parent-ds-keys'),
+            texts_,
+        ):
+            groups = []
+            for line in text.details:
+                if line.startswith('The DS record '):
+                    groups.append([])
+                groups[-1].append(line)
+            self.assertEqual(len(finding_.details), len(groups))
+            aside = {id(s) for s in facts.set_aside}
+            for detail, group in zip(finding_.details, groups):
+                told = '\n'.join(group)
+                self.assertIn(detail.ds.rdata.to_text(), group[0])
+                for failing in detail.failing:
+                    self.assertIn(failing.server.observation.address, told)
+                if detail.ds.problem is not None:
+                    # it isn't used, wherever that is
+                    self.assertEqual(1, len(group))
+                    continue
+                if detail.reason in (
+                    checks.WORKS,
+                    checks.NO_SEP,
+                    checks.WORKS_ON_SOME,
+                ):
+                    continue
+                for server_ in facts.servers:
+                    if (
+                        server_.observation.dnskey is None
+                        and not server_.observation.no_route
+                        and id(server_) not in aside
+                    ):
+                        self.assertIn(server_.observation.address, told)
+                for name in facts.observation.nameserver_errors:
+                    self.assertIn(name.to_text(), told)
 
 
 class TestExplain(TestCase):
@@ -643,23 +1020,171 @@ class TestExplain(TestCase):
         self.assertIn('doesn\'t have the SEP flag.', found.details[0])
         self.assertNotIn('SEP flag', works)
 
+    def test_ds_not_seen(self):
+        # two providers sign the zone, the one with the key for the second DS
+        # record didn't answer
+        a, z, b = make_key(), make_key(flags=256), make_key()
+        ds = ds_for(ZONE, a), ds_for(ZONE, b)
+        first = signed_server((a, z), (a,), (z,))
+        away = failed(NO_ANSWER, name=NS2, address=ADDR2)
+        unknown = (
+            'Nameserver ns2.signed.tests. (10.3.0.2): it isn\'t known whether '
+            'it works there, not all of the keys that are served there were '
+            'seen.'
+        )
+        works, line, unseen = finding(
+            look_up(first, away, parent_ds=ds), 'parent-ds-keys'
+        ).details
+        self.assertIn('which signs the zone\'s DNSKEY records on', works)
+        self.assertIn('doesn\'t match any key that was seen', line)
+        self.assertIn('no nameserver that answered serves that key', line)
+        self.assertNotIn('is wrong', line)
+        self.assertEqual(unknown, unseen)
+        # where it doesn't work is told although that's all that's known
+        _, failing, unseen = finding(
+            look_up(first, away, parent_ds=ds[1:]), 'parent-ds-keys'
+        ).details
+        self.assertEqual(
+            'Nameserver ns1.signed.tests. (10.3.0.1): it doesn\'t work there, '
+            'its key isn\'t served.',
+            failing,
+        )
+        self.assertEqual(unknown, unseen)
+        # nor is it when there may be other addresses
+        *_, unseen = finding(
+            look_up(
+                first,
+                parent_ds=ds[1:],
+                nameserver_errors={NS3: 'timed out', NS1: 'timed out'},
+            ),
+            'parent-ds-keys',
+        ).details
+        self.assertTrue(
+            unseen.startswith(
+                'Nameservers ns3.signed.tests. and ns1.signed.tests.: it isn\'t'
+            )
+        )
+
+    def test_ds_on_each(self):
+        # two that fail the same way on the same server both say so
+        found = finding(
+            look_up(ns1(), ns2(dnskey_rrsigs=()), parent_ds=(KSK_DS, ZSK_DS)),
+            'parent-ds-keys',
+        )
+        self.assertEqual(4, len(found.details))
+        self.assertEqual(found.details[1], found.details[3])
+        self.assertIn('ns2.signed.tests.', found.details[1])
+
+    def test_strongest(self):
+        # that no DS record matches is only so for all of them on the first
+        k1, k2, k3 = make_key(), make_key(), make_key()
+        z = make_key(flags=256)
+        second = {'name': NS2, 'address': ADDR2}
+        found = look_up(
+            signed_server((k3, z), (k3,), (z,)),
+            signed_server((k1, z), (k1,), (z,), **second),
+            parent_ds=(ds_for(ZONE, k1), ds_for(ZONE, k2, 4)),
+        )
+        text = finding(found, 'chain')
+        self.assertEqual('fails', text.code)
+        self.assertEqual(
+            (
+                'Nameserver ns1.signed.tests. (10.3.0.1): no usable key '
+                'matches a DS record that resolvers use.',
+                'Nameserver ns2.signed.tests. (10.3.0.2): no usable key '
+                'matches a DS record of the strongest digest type.',
+            ),
+            text.details,
+        )
+        # the key is served, it just doesn't sign
+        found = look_up(
+            signed_server((k1, k2, z), (k1,), (z,)),
+            parent_ds=(ds_for(ZONE, k1), ds_for(ZONE, k2, 4)),
+        )
+        (line,) = finding(found, 'chain').details
+        self.assertIn('a DS record of the strongest digest type matches', line)
+
+    def test_expires_soon(self):
+        # when nothing uses the DS record nobody rejects anything
+        found = finding(
+            look_up(now=EXPIRATION - 60, parent_ds=()), 'signature-validity'
+        )
+        self.assertIn('expire soon', found.summary)
+        self.assertIn('before the time that\'s listed', found.meaning)
+        self.assertIn('resolvers that use a DS record', found.meaning)
+        self.assertNotIn('tomorrow', found.meaning)
+
+    def test_ds_use_unknown(self):
+        # whether anything fails because of it depends on the DS record
+        no_check = 'nothing fails because of it now'
+        may_check = 'isn\'t known whether the parent zone has a DS record that'
+        expired = {'now': EXPIRATION + DAY}
+        for servers, kwargs, check in (
+            ((unsigned(),), {}, 'nameservers-signed'),
+            ((ns1(), unsigned()), {}, 'nameservers-signed'),
+            ((ns1(dnskey_rrsigs=(SOA_RRSIG_ZSK,)),), {}, 'dnskey-signature'),
+            ((ns1(soa_rrsigs=(DNSKEY_RRSIG_KSK,)),), {}, 'soa-signature'),
+            ((ns1(),), expired, 'signature-validity'),
+        ):
+            for ds in (None, (GOST_DS,)):
+                found = finding(
+                    look_up(*servers, parent_ds=ds, **kwargs), check
+                )
+                self.assertIn(may_check, found.meaning)
+                self.assertNotIn(no_check, found.meaning)
+                self.assertNotIn('is meant to be', found.meaning)
+            unused = KSK_DS.replace(' 13 ', ' 5 ')
+            found = finding(
+                look_up(*servers, parent_ds=(unused,), **kwargs), check
+            )
+            self.assertIn(no_check, found.meaning)
+            found = finding(look_up(*servers, **kwargs), check)
+            self.assertIn('treat the zone as bogus', found.meaning)
+        self.assertIn(
+            'is meant to be',
+            finding(
+                look_up(unsigned(), parent_ds=()), 'nameservers-signed'
+            ).meaning,
+        )
+
+    def test_some_signed(self):
+        # of the others it isn't known, or they don't
+        found = explain(
+            look_up(ns1(), unsigned(name=NS2, address=ADDR2), parent_ds=())
+        )
+        self.assertTrue(
+            found.verdict.summary.startswith(
+                'At least one nameserver serves the zone signed, but'
+            )
+        )
+        found = explain(look_up(unsigned(), failed(), parent_ds=())).verdict
+        self.assertEqual('insecure', found.status)
+        self.assertIn('No nameserver was seen serving', found.summary)
+        # with one signature missing there are others
+        found = finding(look_up(ns1(soa_rrsigs=())), 'nameservers-signed')
+        self.assertIn('A record or signature that they need', found.meaning)
+        self.assertIn('the SOA record has no signature', found.details[0])
+
     def test_ds_reasons(self):
         # which record is wrong and why
         _, _, _, digest = KSK_DS.split()
         for ds, expected in (
             (WRONG_SHA256, 'the record\'s digest doesn\'t match that key'),
-            (OTHER_DS, 'nameservers don\'t serve that key'),
+            (OTHER_DS, 'no nameserver that answered serves that key'),
             (
                 f'12345 14 2 {digest}',
-                'key with key tag 64661 and algorithm 13 (ECDSA P-256), but '
-                'the record says key tag 12345 and algorithm 14 (ECDSA P-384)',
+                '(10.3.0.2), but the record says key tag 12345 and algorithm '
+                '14 (ECDSA P-384)',
             ),
             (ZSK_DS, 'doesn\'t have the SEP flag'),
             (GOST_DS, 'digest type 3 (GOST R 34.11-94)'),
-            (f'1 77 2 {digest}', 'algorithm 77, which they don\'t support'),
+            (
+                f'1 77 2 {digest}',
+                'algorithm 77, which they aren\'t expected to support',
+            ),
         ):
             found = finding(look_up(parent_ds=(ds,)), 'parent-ds-keys')
-            (line,) = found.details
+            line = found.details[0]
             self.assertTrue(line.startswith(f'The DS record {ds} '), line)
             self.assertIn(expected, line)
 
@@ -792,10 +1317,62 @@ class TestExplain(TestCase):
         found = finding(
             look_up(ns1(), late, budget_exhausted=True), 'nameservers-answer'
         )
-        self.assertIn('weren\'t fully checked', found.summary)
+        self.assertIn('wasn\'t fully checked', found.summary)
         self.assertEqual(
             'The time for checking the zone ran out.', found.details[-1]
         )
+
+    def test_none_answered(self):
+        network = 'some networks block that'
+        late = {'status': UNCHECKED, 'error': OUT_OF_TIME}
+        lame = failed(LAME, error='it answered with REFUSED')
+        errors = {'nameserver_errors': {NS1: 'timed out'}}
+        for servers, kwargs, summary in (
+            ((failed(),), {}, 'None of the zone\'s nameservers answered.'),
+            (
+                (lame, failed()),
+                {},
+                'None of the zone\'s nameservers answered for the zone.',
+            ),
+            ((failed(**late),), {'budget_exhausted': True}, None),
+            ((), {'servers': (), **errors}, 'be asked, because none of their'),
+            (
+                (),
+                {'servers': (), 'budget_exhausted': True},
+                'be asked, because none of their',
+            ),
+        ):
+            found = finding(look_up(*servers, **kwargs), 'nameservers-answer')
+            self.assertEqual('none-answered', found.code)
+            self.assertIn(summary or 'wasn\'t finished', found.summary)
+            self.assertEqual(
+                servers == (failed(),), network in found.meaning, summary
+            )
+            # once
+            self.assertEqual(
+                kwargs.get('budget_exhausted', False),
+                'time for checking the zone ran out'
+                in ' '.join((found.meaning, *found.details)).lower(),
+            )
+
+    def test_some_failed(self):
+        # it's only said of those that were asked
+        failed_ = 'didn\'t answer as it should'
+        for kwargs, says in (
+            ({'nameserver_errors': {NS3: 'timed out'}}, False),
+            ({'servers': (ns1(), failed(LAME))}, True),
+            ({'servers': (ns1(), failed(NO_ANSWER))}, True),
+        ):
+            found = finding(look_up(**kwargs), 'nameservers-answer')
+            self.assertEqual('some-failed', found.code)
+            self.assertEqual(says, failed_ in found.summary)
+        # one that answered before the time ran out was asked
+        found = look_up(
+            ns1(status=UNCHECKED, ns=None, error=OUT_OF_TIME),
+            budget_exhausted=True,
+        )
+        text = finding(found, 'nameservers-answer')
+        self.assertIn('wasn\'t fully checked', text.summary)
 
     def test_nameserver_error(self):
         found = finding(
@@ -861,7 +1438,9 @@ class TestExplain(TestCase):
             look_up(ns1(), failed(), parent_ds=(KSK_DS,), **shared)
         ).verdict
         self.assertEqual(('incomplete', 'shared-delegation'), found.reasons)
-        self.assertIn('not every nameserver could be checked', found.summary)
+        self.assertIn(
+            'not every nameserver could be fully checked', found.summary
+        )
         (line,) = found.details
         self.assertIn('the parent zone lists for it couldn\'t be seen', line)
         found = explain(look_up(ns1(), parent_ds=(), **shared)).verdict
@@ -902,7 +1481,8 @@ class TestExplain(TestCase):
                     signed_server(keys, (k1,), (z8,)),
                     signed_server(keys, (k1,), (z8,), **second),
                 ),
-                'to be signed with algorithm 13 (ECDSA P-256) on every',
+                'every nameserver to have a signature over the zone\'s SOA '
+                'record with algorithm 13 (ECDSA P-256), ',
             ),
         ):
             found = look_up(*servers, parent_ds=())
@@ -915,6 +1495,59 @@ class TestExplain(TestCase):
                 line,
             )
             self.assertIn(expected, line)
+
+    def test_blocker_with_own_and_other_keys(self):
+        # the same is in the way with the server's own keys and with those of
+        # another one
+        ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        ds = ds_for(ZONE, ksk)
+        second = {'name': NS2, 'address': ADDR2}
+        with patch('observations.EXPIRATION', NOW + DAY):
+            first = signed_server((ksk, z1, z2), (ksk,), ())
+        soa = first.soa.rrset
+        rrsigs = (
+            sign(soa, z1, INCEPTION, NOW + 9 * DAY),
+            sign(soa, z2, INCEPTION, NOW + DAY),
+        )
+        soon = replace(first, soa=answer('SOA', (SIGNED_SOA,), rrsigs))
+        many = [sign(soa, z1, INCEPTION, EXPIRATION - i) for i in range(9)]
+        limited = replace(
+            signed_server((ksk, z1), (ksk,), ()),
+            soa=answer('SOA', (SIGNED_SOA,), many),
+        )
+        for first, other, text in (
+            (soon, signed_server((ksk, z2), (ksk,), (z2,), **second), 'soon'),
+            (
+                limited,
+                signed_server((ksk, z1, z2), (ksk,), (z1,), **second),
+                'too many',
+            ),
+        ):
+            found = explain(
+                look_up(first, other, parent_ds=(), candidates=(ds,))
+            ).first_ds
+            own, with_others = [d for d in found.details if text in d]
+            self.assertNotIn('keep the keys', own)
+            self.assertIn('keep the keys from nameserver ns2.', with_others)
+
+    def test_first_ds(self):
+        # several are published one after the other
+        found = explain(
+            look_up(ns1(), ns2(), parent_ds=(), candidates=(KSK_DS, ZSK_DS))
+        ).first_ds
+        self.assertTrue(found.go)
+        self.assertIn('Once one is published', found.meaning)
+        # there's nothing to sort out when the delegation can't be seen
+        shared = {'delegation': Delegation(PARENT, [NS1], {}, True)}
+        for servers, expected in (
+            ((ns1(),), 'at your registrar'),
+            ((ns1(), failed()), 'sorted out'),
+        ):
+            found = explain(
+                look_up(*servers, parent_ds=(), candidates=(KSK_DS,), **shared)
+            ).first_ds
+            self.assertFalse(found.go)
+            self.assertIn(expected, found.meaning)
 
     def test_keys_not_shared(self):
         ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
@@ -979,23 +1612,75 @@ class TestUntrusted(TestCase):
         for part in expected:
             self.assertIn(part, text)
 
-    def test_untrusted(self):
+    def testescaped(self):
         for text, expected in (
             ('plain [[ds]] {text}', 'plain [[ds]] {text}'),
             ('[Errno 1] a\nb \u2028', '[Errno 1] a\\010b \\u2028'),
+            # not to be taken for one that's escaped
+            ('\\027[31m', '\\\\027[31m'),
             ('\x1b[31mred\x85\x7f\0', '\\027[31mred\\133\\127\\000'),
             # changes the direction of what follows, and isn't shown
             ('\u202e \u200b', '\\u202e \\u200b'),
             ('\U000e0001', '\\U000e0001'),
         ):
             self.assertEqual(expected, escaped(text))
-            self.assertEqual(expected, escaped(expected))
 
     def test_error(self):
         self.assertEqual('timed out', _error('timed out.'))
+        self.assertEqual('it broke: here', _error('it broke:\n  here\n'))
+        self.assertEqual('the reason isn\'t known', _error(' \n'))
         self.assertEqual('the reason isn\'t known', _error(None))
         self.assertEqual('a' * 300, _error('a' * 300))
         self.assertEqual(f'{"a" * 300}...', _error('a' * 301))
+
+    def test_everywhere(self):
+        # whatever's shown as text is escaped where it's put in, names and DS
+        # records don't rely on what makes their text
+        raw = 'x\x1b[31m\n'
+        name = raw + '.'
+        observed = ns1(name=name, address=raw)
+        other = failed(LAME, name=name, address=raw, error=raw)
+        evaluations = []
+        for servers, kwargs in (
+            ((observed, other), {}),
+            ((observed, other), {'parent_ds': ()}),
+            ((ns1(ns=None), other), {'nameserver_errors': {NS3: raw}}),
+            ((), not_delegated(False)),
+            (
+                (),
+                {
+                    'servers': (),
+                    'delegation': None,
+                    'delegation_error': Exception(raw),
+                },
+            ),
+        ):
+            evaluations.append(
+                look_up(*servers, candidates=(KSK_DS,), **kwargs)
+            )
+        mismatch = look_up(
+            ns1(), ns2(), delegation=Delegation(PARENT, [NS3], {}, False)
+        )
+        evaluations.append(mismatch)
+        ds = 'dns.rdtypes.dsbase.DSBase.to_text'
+        with (
+            patch(ds, lambda *args, **kwargs: raw),
+            patch('dns.name.Name.__str__', lambda _: raw),
+        ):
+            for evaluation in evaluations:
+                facts = evaluation.facts
+                self.assert_safe(
+                    replace(
+                        evaluation,
+                        facts=replace(
+                            facts,
+                            observation=replace(
+                                facts.observation, zone_name=name
+                            ),
+                        ),
+                    ),
+                    'x\\027[31m',
+                )
 
     def test_names(self):
         for labels, expected in (
@@ -1026,7 +1711,7 @@ class TestUntrusted(TestCase):
 
     def test_errors(self):
         error = 'a\r\n\x1b]0;title\x07 [[ds]] {x}'
-        expected = 'a\\013\\010\\027]0;title\\007 [[ds]] {x}'
+        expected = 'a \\027]0;title\\007 [[ds]] {x}'
         for evaluation in (
             look_up(ns1(), failed(LAME, error=error)),
             look_up(ns1(), nameserver_errors={NS3: error}),

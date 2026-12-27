@@ -1296,6 +1296,45 @@ class TestClaims(TestCase):
         # there's nothing to say of a first DS record without any keys
         yield replace(look_up(parent_ds=()), first_ds=None)
 
+    def test_other_digest_type_agrees(self):
+        # everything that says that resolvers reject the zone where it depends
+        # on which DS records they use says the same of the others
+        says = 'so this doesn\'t cover resolvers that support that type.'
+        seen = set()
+        for evaluation in self.evaluations():
+            explained = explain(evaluation)
+            told = {
+                (f.check, says in f.meaning)
+                for f in explained.findings
+                if (f.check, f.code)
+                in {
+                    ('chain', validate.FAILS),
+                    ('dnskey-signature', validate.INVALID),
+                    ('signature-validity', checks.NOT_CURRENT),
+                }
+                and 'treat the zone as bogus' in f.meaning
+            }
+            if verdict.FAILS_ON_ALL in evaluation.verdict.reasons or (
+                verdict.FAILS_ON_SOME in evaluation.verdict.reasons
+            ):
+                told.add(('verdict', says in explained.verdict.summary))
+            self.assertLessEqual(len({value for _, value in told}), 1, told)
+            seen |= told
+        self.assertEqual(
+            {
+                *product(
+                    (
+                        'chain',
+                        'dnskey-signature',
+                        'signature-validity',
+                        'verdict',
+                    ),
+                    (False, True),
+                )
+            },
+            seen,
+        )
+
     def test_all_used(self):
         # each text there is shows up somewhere, or can't for a reason
         with marked_texts() as marked:
@@ -2291,57 +2330,30 @@ class TestExplain(TestCase):
         self.assertIn(says, explain(found).verdict.summary)
         self.assertIn(says, finding(found, 'chain').meaning)
 
-    def test_other_digest_type_agrees(self):
-        # everything that says that resolvers reject the zone where it depends
-        # on which DS records they use says the same of the others
-        says = 'so this doesn\'t cover resolvers that support that type.'
-        seen = set()
-        for evaluation in TestClaims().evaluations():
-            explained = explain(evaluation)
-            told = {
-                (f.check, says in f.meaning)
-                for f in explained.findings
-                if (f.check, f.code)
-                in {
-                    ('chain', validate.FAILS),
-                    ('dnskey-signature', validate.INVALID),
-                    ('signature-validity', checks.NOT_CURRENT),
-                }
-                and 'treat the zone as bogus' in f.meaning
-            }
-            if verdict.FAILS_ON_ALL in evaluation.verdict.reasons or (
-                verdict.FAILS_ON_SOME in evaluation.verdict.reasons
-            ):
-                told.add(('verdict', says in explained.verdict.summary))
-            self.assertLessEqual(len({value for _, value in told}), 1, told)
-            seen |= told
-        self.assertEqual(
-            {
-                *product(
-                    (
-                        'chain',
-                        'dnskey-signature',
-                        'signature-validity',
-                        'verdict',
-                    ),
-                    (False, True),
-                )
-            },
-            seen,
-        )
-
     def test_nothing_checked_again(self):
         # what's in the way without a DS record is what the verdict has
-        evaluation = look_up(
-            wrong_soa(ns1), wrong_soa(ns2), parent_ds=(), candidates=()
-        )
-        self.assertEqual('pending', evaluation.verdict.status)
-        with patch(
-            'dns.dnssec.validate_rrsig', side_effect=AssertionError
-        ) as check:
-            found = explain(evaluation).first_ds
-        check.assert_not_called()
-        self.assertIn('SOA record isn\'t known to be', str(found.details))
+        a, b, z = make_key(), make_key(), make_key(flags=256)
+        for servers, expected in (
+            ((wrong_soa(ns1), wrong_soa(ns2)), 'SOA record isn\'t known to be'),
+            # one has another key too, the same ones sign on both
+            (
+                (
+                    signed_server((a, z), (a,), (z,), ns=BOTH),
+                    signed_server(
+                        (a, b, z), (a,), (z,), name=NS2, address=ADDR2, ns=BOTH
+                    ),
+                ),
+                'No DS record was given to check.',
+            ),
+        ):
+            evaluation = look_up(*servers, parent_ds=(), candidates=())
+            self.assertEqual('pending', evaluation.verdict.status)
+            with patch(
+                'dns.dnssec.validate_rrsig', side_effect=AssertionError
+            ) as check:
+                found = explain(evaluation).first_ds
+            check.assert_not_called()
+            self.assertIn(expected, str(found.details))
 
     def test_told_once(self):
         # that the check has a limit is in the way of any DS record already
@@ -2550,18 +2562,24 @@ class TestExplain(TestCase):
         )
         self.assertNotIn('sorted out', found.meaning)
         # there's more to it when it isn't known of all, or there are keys
-        for servers in (
-            (unsigned(ns=BOTH), failed()),
-            (ns1(soa_rrsigs=()), ns2(soa_rrsigs=())),
-            (unsigned(ns=BOTH), ns2()),
+        unknown = (
+            'No DS record was given to check, and it isn\'t known whether the '
+            'zone is signed.'
+        )
+        for servers, detail in (
+            ((unsigned(ns=BOTH), failed()), unknown),
+            # it has keys, whether or not everything is signed
+            ((ns1(soa_rrsigs=()), ns2(soa_rrsigs=())), given),
+            ((unsigned(ns=BOTH), ns2()), given),
             # it didn't answer which keys it has
-            (server(soa_rrsigs=(), dnskey=None, ns=BOTH),),
+            ((server(soa_rrsigs=(), dnskey=None, ns=BOTH),), unknown),
         ):
             found = explain(
                 look_up(*servers, parent_ds=(), candidates=())
             ).first_ds
             self.assertNotIn('to publish yet', found.summary)
             self.assertIn('sorted out', found.meaning)
+            self.assertIn(detail, found.details)
             self.assertNotIn('once it signs', ' '.join(found.details))
         # there's one, it isn't said that there's none
         found = explain(
@@ -2570,11 +2588,7 @@ class TestExplain(TestCase):
         self.assertIn('isn\'t known to be ready', found.summary)
         # nothing's known of whether it is
         found = explain(look_up(failed(), parent_ds=(), candidates=())).first_ds
-        self.assertIn(
-            'No DS record was given to check, and it isn\'t known whether the '
-            'zone is signed.',
-            found.details,
-        )
+        self.assertIn(unknown, found.details)
 
     def test_no_candidate_would_do(self):
         # there's no DS record to look at and none that would work, whatever

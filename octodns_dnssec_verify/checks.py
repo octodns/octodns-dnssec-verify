@@ -796,11 +796,11 @@ def check_signature_validity(facts):
     nothing worse, some records only have ones that aren't next to a current
     one that can't be checked.
 
-    The details have, for each server's DNSKEY and SOA records, the signature
-    that lasts the longest, :data:`CURRENT` when there's one that doesn't
-    expire soon, else :data:`EXPIRES_SOON`, and those
-    that aren't current, :data:`EXPIRED`, :data:`NOT_YET_VALID` or
-    :data:`PERIOD_TOO_LONG`.
+    The details have, for each server's DNSKEY and SOA records, one signature
+    that's current: of those that don't expire soon the one that lasts the
+    longest, :data:`CURRENT`, or when they all do the one of them that does,
+    :data:`EXPIRES_SOON`. They also have those that aren't current,
+    :data:`EXPIRED`, :data:`NOT_YET_VALID` or :data:`PERIOD_TOO_LONG`.
     '''
     if not _signed(facts):
         return None

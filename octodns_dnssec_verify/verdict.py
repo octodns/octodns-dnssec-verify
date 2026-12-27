@@ -59,6 +59,7 @@ UNVERIFIED = 'unverified'
 #: It's signed, the parent has no DS records, so it isn't validated.
 PENDING = 'pending'
 #: Every validator validates it on every nameserver, whatever the reasons are.
+#: They're taken not to use the algorithms 5 and 7, RSASHA1 (RFC 9905).
 SECURE = 'secure'
 
 # Why, next to the reasons in validate and, for PENDING, the ids of checks.
@@ -88,9 +89,9 @@ SHARED_DELEGATION = 'shared-delegation'
 #: also blocks a first DS record.
 KEYS_NOT_SHARED = 'keys-not-shared'
 #: SECURE, the parent also has a DS record for an algorithm that validators
-#: don't support. One for an algorithm that's only forbidden, RSASHA1, makes it
-#: UNVERIFIED for ``forbidden-algorithm``: there are validators that still use
-#: those, and how they see the zone isn't worked out.
+#: don't support, or mustn't use (RSASHA1). Older ones that still use the latter
+#: validate the zone too, as long as they take any DS record that works
+#: (RFC 6840 section 5.11).
 UNUSABLE_DS = 'unusable-ds'
 
 # What blocks a first DS record, next to those above and the ones in validate
@@ -108,6 +109,9 @@ ALGORITHM_NOT_SIGNED = 'algorithm-not-signed'
 #: A signature the DS record needs expires soon, see
 #: :data:`~octodns_dnssec_verify.checks.SIGNATURE_EXPIRY_WARNING`.
 EXPIRES_SOON = 'expires-soon'
+
+# What makes validators disregard a DS record whatever its digest
+_UNUSABLE_ALGORITHMS = (FORBIDDEN_ALGORITHM, UNSUPPORTED_ALGORITHM)
 
 # The checks of what a DS record needs, and the codes with which they aren't in
 # the way of one. Those that can't tell are.
@@ -369,8 +373,6 @@ def _unverified_reasons(facts):
             if chain.outcome == UNKNOWN:
                 yield chain.reason
     yield from _coverage_reasons(facts, _with_keys_of_others(facts))
-    if any(ds.problem == FORBIDDEN_ALGORITHM for ds in facts.ds):
-        yield FORBIDDEN_ALGORITHM
 
 
 def _status(facts, findings):
@@ -394,7 +396,7 @@ def _status(facts, findings):
     reasons = tuple(_unverified_reasons(facts))
     if reasons:
         return UNVERIFIED, reasons
-    if any(ds.problem == UNSUPPORTED_ALGORITHM for ds in facts.ds):
+    if any(ds.problem in _UNUSABLE_ALGORITHMS for ds in facts.ds):
         return SECURE, (UNUSABLE_DS,)
     return SECURE, ()
 
@@ -477,7 +479,7 @@ def _server_blockers(server, ds, now):
 
 
 def _candidate_problem(ds):
-    if ds.problem in (FORBIDDEN_ALGORITHM, UNSUPPORTED_ALGORITHM):
+    if ds.problem in _UNUSABLE_ALGORITHMS:
         return ds.problem
     # whether another one is used instead or not
     return SHA1_DIGEST if ds.rdata.digest_type == 1 else ds.problem

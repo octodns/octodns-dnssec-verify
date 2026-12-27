@@ -188,25 +188,16 @@ class TestVerdict(TestCase):
         self.assert_verdict(SECURE, (), {'chain'}, found)
 
     def test_secure_with_reasons(self):
-        # validators don't support that algorithm, so it's still secure
+        # validators don't use those algorithms, so it's still secure
         checks = {'chain', 'parent-ds-keys', 'parent-ds-digest'}
-        found = look_up(parent_ds=(KSK_DS, ds_for(ZONE, DSA)))
-        self.assert_verdict(SECURE, (UNUSABLE_DS,), checks, found)
-
-    def test_forbidden_algorithm(self):
-        # there are validators that use that one
-        checks = {'chain', 'parent-ds-keys', 'parent-ds-digest'}
-        found = look_up(parent_ds=(KSK_DS, SHA1_ALGORITHM_DS))
-        self.assert_verdict(UNVERIFIED, (FORBIDDEN_ALGORITHM,), checks, found)
-        found = look_up(
-            server(), failed(), parent_ds=(KSK_DS, SHA1_ALGORITHM_DS)
-        )
-        self.assert_verdict(
-            UNVERIFIED,
-            (INCOMPLETE, FORBIDDEN_ALGORITHM),
-            {*checks, 'nameservers-answer'},
-            found,
-        )
+        for ds in (SHA1_ALGORITHM_DS, ds_for(ZONE, DSA)):
+            found = look_up(parent_ds=(KSK_DS, ds))
+            self.assert_verdict(SECURE, (UNUSABLE_DS,), checks, found)
+            # that doesn't matter next to something that isn't known
+            found = look_up(server(), failed(), parent_ds=(KSK_DS, ds))
+            self.assert_verdict(
+                UNVERIFIED, (INCOMPLETE,), {'nameservers-answer'}, found
+            )
 
     def test_strongest_fails(self):
         # there are validators that only use that one
@@ -274,6 +265,40 @@ class TestVerdict(TestCase):
                 (UNVERIFIED if reasons else SECURE, reasons),
                 (found.verdict.status, found.verdict.reasons),
             )
+
+    def test_three_key_sets(self):
+        # only the first server's SOA record with the keys of the last one
+        # isn't fine
+        ksk, z1, z2, z3 = make_key(), *(make_key(flags=256) for _ in range(3))
+        servers = [
+            signed_server((ksk, *keys), (ksk,), (signer,), name=name)
+            for name, keys, signer in (
+                (NS1, (z1,), z1),
+                (NS2, (z1, z2), ksk),
+                (NS3, (z3,), ksk),
+            )
+        ]
+        ds = ds_for(ZONE, ksk)
+        found = look_up(*servers, parent_ds=(ds,))
+        self.assert_verdict(
+            UNVERIFIED, (KEYS_NOT_SHARED,), {'dnskey-consistent'}, found
+        )
+        found = look_up(*servers, parent_ds=(), candidates=(ds,))
+        self.assertEqual(
+            (PENDING, (KEYS_NOT_SHARED,)),
+            (found.verdict.status, found.verdict.reasons),
+        )
+        self.assertEqual(
+            [(KEYS_NOT_SHARED, NS1, NS3)],
+            [
+                (
+                    b.reason,
+                    b.server.observation.name,
+                    b.keys_from.observation.name,
+                )
+                for b in found.first_ds.blockers
+            ],
+        )
 
     def cached_limit(self):
         # the first server's SOA record has one signature by the key that it
@@ -559,6 +584,33 @@ class TestVerdict(TestCase):
             {'parent-ds', 'dnskey-consistent', 'dnskey-signature'},
             found,
         )
+        # the one that does has another algorithm than the SOA records, whose
+        # algorithm has another one on each
+        key13, *own = make_key(), make_key(8), make_key(8)
+        for shared in (False, True):
+            found = look_up(
+                *(
+                    signed_server(
+                        (key13, *own) if shared else (key13, key8),
+                        (key13, key8),
+                        (key8,),
+                        name=name,
+                    )
+                    for name, key8 in zip((NS1, NS2), own)
+                ),
+                parent_ds=(),
+            )
+            for key in (key13, *own):
+                first = verdict_module.first_ds(
+                    found.facts, (ds_for(ZONE, key),)
+                )
+                self.assertFalse(first.go)
+            self.assertEqual(PENDING, found.verdict.status)
+            self.assertTrue(
+                {ALGORITHM_NOT_SIGNED, NO_MATCHING_KEY}
+                & {*found.verdict.reasons},
+                found.verdict.reasons,
+            )
         # there's a key and an algorithm, but not for long, and there's
         # another algorithm that isn't expiring
         both = signed_server(keys, (k13,), (z13, z8))
@@ -1191,13 +1243,17 @@ class TestAgainstOracle(TestCase):
                 result for s in servers for result in sees(s, parent_ds)
             } == {ORACLE_SECURE}
 
-        def all_secure(servers, parent_ds):
-            # with the keys of any of them as well
-            return each_secure(servers, parent_ds) and {
-                result
-                for s, keys_from in product(servers, repeat=2)
-                for result in sees(s, parent_ds, keys_from)
-            } == {ORACLE_SECURE}
+        def all_secure(servers, parent_ds, policies=POLICIES):
+            # with their own keys and with those of any of them
+            return bool(servers) and all(
+                result == ORACLE_SECURE
+                for keys_from in (None, *servers)
+                for s in servers
+                for policy, result in zip(
+                    POLICIES, sees(s, parent_ds, keys_from)
+                )
+                if policy in policies
+            )
 
         servers = self.servers()
         ds_sets = self.ds_sets()
@@ -1271,14 +1327,25 @@ class TestAgainstOracle(TestCase):
             # reasons
             secure = parent_ds and all_secure(real, parent_ds)
             if verdict.status == SECURE:
-                self.assertTrue(secure, case)
                 self.assertLessEqual({*verdict.reasons}, {UNUSABLE_DS}, case)
-            elif exact and secure and GOST_DS not in parent_ds:
-                self.assertEqual(
-                    (UNVERIFIED, (FORBIDDEN_ALGORITHM,)),
-                    (verdict.status, verdict.reasons),
-                    case,
-                )
+                if any(ds.split()[1] == '5' for ds in parent_ds):
+                    # those that accept RSASHA1 aren't covered when they pass
+                    # over the DS record that works for the other one's digest
+                    # type: they only use the strongest, or that's SHA-1
+                    self.assertEqual((UNUSABLE_DS,), verdict.reasons, case)
+                    sha1 = any(
+                        ds.split()[1:3] == ['13', '1'] for ds in parent_ds
+                    )
+                    policies = [
+                        (strongest, accepts_sha1)
+                        for strongest, accepts_sha1 in POLICIES
+                        if not accepts_sha1 or not (strongest or sha1)
+                    ]
+                    self.assertTrue(all_secure(real, parent_ds, policies), case)
+                else:
+                    self.assertTrue(secure, case)
+            elif secure and GOST_DS not in parent_ds:
+                self.assertFalse(exact, case)
 
             # what sets it apart when it's only with each other's keys that they
             # fail

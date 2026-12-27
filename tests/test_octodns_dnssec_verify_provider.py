@@ -9,6 +9,8 @@ from itertools import product
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
+import dns.exception
+
 # this imports dns.dnssec too, without the warnings that it gives
 from helpers import KSK_TEXT, ZSK_TEXT, ds_for, make_key
 
@@ -45,7 +47,7 @@ from octodns_dnssec_verify.checks import (
     WARNING,
 )
 from octodns_dnssec_verify.explain import explain
-from octodns_dnssec_verify.lookup import Delegation
+from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
 from octodns_dnssec_verify.provider import (
     CANT_COMPARE,
     IN_PROGRESS,
@@ -66,7 +68,7 @@ from octodns_dnssec_verify.provider import (
     provider_keys,
 )
 from octodns_dnssec_verify.validate import UNKNOWN_DIGEST_TYPE
-from octodns_dnssec_verify.verdict import NO_CANDIDATES
+from octodns_dnssec_verify.verdict import INCOMPLETE, NO_CANDIDATES
 
 KSK = {'dnskey': KSK_TEXT, 'state': 'active'}
 ZSK = {'dnskey': ZSK_TEXT, 'state': 'active'}
@@ -259,7 +261,7 @@ class TestProviderKeys(TestCase):
                 add_provider(evaluation, keys_of(target(key)))
             ).first_ds.details
             self.assertEqual(
-                'Your DNS provider signer reports no key that octoDNS has a '
+                'Your DNS provider "signer" reports no key that octoDNS has a '
                 'DS record for.',
                 told,
             )
@@ -334,7 +336,7 @@ class TestProviderKeys(TestCase):
                     for id, name in zip(ids, names):
                         if name in not_ready or n == 1:
                             self.assertTrue(
-                                any(f'provider {id} ' in t for t in told),
+                                any(f'provider "{id}" ' in t for t in told),
                                 (id, told),
                             )
 
@@ -615,6 +617,27 @@ class TestAddProvider(TestCase):
         )
         return ret
 
+    def test_not_delegated(self):
+        # what's told and what scripts get is the same
+        for delegation_error in (
+            NotDelegatedError('nope', PARENT, False),
+            dns.exception.DNSException('nope'),
+        ):
+            evaluation = look_up(
+                servers=(),
+                parent_ds=(),
+                candidates=(KSK_DS,),
+                delegation=None,
+                delegation_error=delegation_error,
+            )
+            self.assertIn(
+                INCOMPLETE, {b.reason for b in evaluation.first_ds.blockers}
+            )
+            first_ds = explain(evaluation).first_ds
+            self.assertEqual(1, len(first_ds.details), first_ds)
+            self.assertEqual(1, len(first_ds.reasons), first_ds)
+            self.assertNotIn(INCOMPLETE, first_ds.reasons)
+
     def test_text(self):
         key = make_key(flags=256)
         more = {'dnskey': text(key)}
@@ -625,8 +648,8 @@ class TestAddProvider(TestCase):
         )
         self.assertEqual(
             (
-                f'{both}: the key with key tag {tag} isn\'t served, but signer '
-                'reports it.',
+                f'{both}: the key with key tag {tag} isn\'t served, but '
+                '"signer" reports it.',
                 f'{both}: the key with key tag {ZSK_TAG} is served, but your '
                 'DNS provider doesn\'t report it.',
             ),
@@ -635,8 +658,8 @@ class TestAddProvider(TestCase):
         # what a provider's API says could be anything
         self.assertEqual(
             (
-                'signer didn\'t report any keys for the zone.',
-                'Looking up the keys at other failed (no \\027way {x}).',
+                '"signer" didn\'t report any keys for the zone.',
+                'Looking up the keys at "other" failed (no \\027way {x}).',
             ),
             self.explained(target(), target(error='no\n\x1bway {x}.')).details,
         )

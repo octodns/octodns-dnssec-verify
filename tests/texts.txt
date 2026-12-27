@@ -907,9 +907,9 @@ SOURCE_NOT_FOUND
 CONFIG_NAMELESS
     'The config has a zone without a name'
 LISTED_NAMELESS
-    'The source {source} lists a zone without a name'
+    'The source "{source}" lists a zone without a name'
 LISTED_INVALID
-    'The source {source} lists "{name}", that\'s no name of a zone'
+    'The source "{source}" lists "{name}", that\'s no name of a zone'
 NAMELESS
     '""'
 NOT_EXPANDED
@@ -919,7 +919,7 @@ INVALID_RECORD
 FROM_PARENT
     'the parent zone'
 FROM_PROVIDER
-    'your DNS provider ({provider})'
+    'your DNS provider ("{provider}")'
 ZONES_CHECKED
     'Zones: {found}.'
 NO_ZONES

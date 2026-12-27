@@ -621,9 +621,14 @@ def _signature_details(writer, details):
         )
 
 
+def _provider(id):
+    # it can have a comma, or a quote
+    return '"{}"'.format(escaped(id).replace('"', '\\"'))
+
+
 def _provider_details(writer, details):
     for detail in details:
-        provider = escaped(detail.provider)
+        provider = _provider(detail.provider)
         if detail.error is None:
             yield writer.write(texts.PROVIDER_NOT_REPORTING, provider=provider)
         else:
@@ -643,7 +648,7 @@ def _provider_key_details(writer, details):
             _lookup(texts.PROVIDER_KEY_REASONS, reason),
             servers,
             keys=key_tag,
-            provider=provider and escaped(provider),
+            provider=provider and _provider(provider),
         )
 
 
@@ -865,16 +870,11 @@ def _blockers(writer, blockers):
 
 def _provider_blockers(writer, blockers):
     for blocker in blockers:
-        provider = escaped(blocker.provider)
-        if blocker.others:
-            # an id can have a comma, or a quote
-            provider = ', '.join(
-                '"{}"'.format(escaped(id).replace('"', '\\"'))
-                for id in (blocker.provider, *blocker.others)
-            )
         yield writer.write(
             _lookup(texts.PROVIDER_BLOCKERS, blocker.reason),
-            provider=provider,
+            provider=', '.join(
+                map(_provider, (blocker.provider, *blocker.others))
+            ),
             error=_error(blocker.error),
         )
 
@@ -900,7 +900,7 @@ def _first_ds(first_ds, facts, findings):
     ]
     blockers = [b for b in first_ds.blockers if b not in of_providers]
     if facts.observation.delegation is None:
-        # that goes without saying
+        # that goes without saying, in the reasons too
         blockers = [b for b in blockers if b.reason != INCOMPLETE]
     reasons = {b.reason for b in blockers}
     writer = _Writer(facts, nothing_else=reasons == {SHARED_DELEGATION})
@@ -931,7 +931,9 @@ def _first_ds(first_ds, facts, findings):
     one = len(first_ds.candidates) == 1
     return FirstDsText(
         go=first_ds.go,
-        reasons=tuple(sorted({b.reason for b in first_ds.blockers} | {*needs})),
+        reasons=tuple(
+            sorted({b.reason for b in (*of_providers, *blockers)} | {*needs})
+        ),
         summary=writer.write(summary, these=texts.THESE[one]),
         meaning=writer.write(meaning, ones=texts.ONES[one]),
         records=tuple(

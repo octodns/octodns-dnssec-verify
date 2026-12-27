@@ -39,6 +39,7 @@ from octodns_dnssec_verify import texts
 from octodns_dnssec_verify.cmds.verify import _parent_ds, main
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
 from octodns_dnssec_verify.observe import UNREACHABLE, ZoneObservation
+from octodns_dnssec_verify.verdict import NO_CANDIDATES
 
 HERE = Path(__file__).parent
 CONFIG = str(HERE / 'config' / 'verify.yaml')
@@ -376,7 +377,13 @@ class TestOutput(CommandTestCase):
             if reason not in explain_module._OF_ZONE
         }
         self.assertEqual(
-            sorted({*texts.BLOCKERS, *texts.PROVIDER_BLOCKERS, *needs}), reasons
+            sorted(
+                {*texts.BLOCKERS, *texts.PROVIDER_BLOCKERS, *needs}
+                # without candidates the command has either what's in the way
+                # at the provider in place of this, or no first_ds
+                - {NO_CANDIDATES}
+            ),
+            reasons,
         )
         # and all statuses
         _, table = readme.split('| Status | JSON | Meaning |\n')
@@ -528,7 +535,7 @@ class TestZones(CommandTestCase):
             status, out, _ = self.run_main('example.com.', config=config)
         self.assertEqual(2, status)
         self.assertIn(
-            '  the DS record "1 13 3 ab" from your DNS provider (signer) isn\'t '
+            '  the DS record "1 13 3 ab" from your DNS provider ("signer") isn\'t '
             'valid: ',
             out,
         )
@@ -642,7 +649,7 @@ class TestZones(CommandTestCase):
         }
         for name, error in (
             ('', 'The config has a zone without a name'),
-            ('*', 'The source lister lists a zone without a name'),
+            ('*', 'The source "lister" lists a zone without a name'),
         ):
             changes['zones'] = {name: zone, 'example.net.': zone}
             with self.config(changes) as config:
@@ -725,7 +732,7 @@ class TestZones(CommandTestCase):
                         'example.com.': [{'dnskey': ksk, 'state': 'published'}]
                     }
                 },
-                'signer reports no key that\'s ready',
+                '"signer" reports no key that\'s ready',
             ),
             (
                 {
@@ -733,7 +740,7 @@ class TestZones(CommandTestCase):
                         'example.com.': [{'dnskey': zsk, 'state': 'active'}]
                     }
                 },
-                'signer reports no key that octoDNS has a DS record for',
+                '"signer" reports no key that octoDNS has a DS record for',
             ),
             (
                 {'error': {'example.com.': 'no\nway'}},
@@ -748,7 +755,7 @@ class TestZones(CommandTestCase):
                         }
                     }
                 },
-                'signer isn\'t ready for a DS record, it has asked the parent '
+                '"signer" isn\'t ready for a DS record, it has asked the parent '
                 'zone to withdraw the zone\'s DS records.',
             ),
         ):
@@ -1072,6 +1079,41 @@ class TestUntrusted(CommandTestCase):
         ):
             with self.config({}, keys={'example.com.': [key]}) as config:
                 list(self.outputs('example.com.', config=config))
+
+    def test_ids(self):
+        # it isn't told in another way in an error than elsewhere
+        zone = {
+            'sources': ['plain'],
+            'targets': [self.ODD],
+            'dnssec': {'enabled': True},
+        }
+        for keys in (
+            {'example.com.': [{'ds': ['1 13 3 ab']}]},
+            {'example.com.': [{'dnskey': ZSK[1].to_text(), 'state': 'active'}]},
+        ):
+            providers = {
+                'plain': {'class': 'signers.PlainProvider'},
+                self.ODD: {'class': 'signers.DnssecProvider', 'keys': keys},
+            }
+            with self.config(
+                {'zones': {'example.com.': zone}, 'providers': providers}
+            ) as config:
+                _, out, _ = self.run_main(config=config)
+            self.assertIn(f'"{self.ESCAPED}"', out)
+        # one that has the zones
+        providers = {
+            'signer': {'class': 'signers.DnssecProvider'},
+            self.ODD: {'class': 'signers.ListProvider', 'zones': [None]},
+        }
+        zone = {**zone, 'sources': [self.ODD], 'targets': ['signer']}
+        with self.config(
+            {'zones': {'*': zone}, 'providers': providers}
+        ) as config:
+            status, out, _ = self.run_main(config=config)
+        self.assertEqual(2, status)
+        self.assertIn(
+            f'None Not checked\n  The source "{self.ESCAPED}" lists "None"', out
+        )
 
     def test_dns(self):
         odd = dns.exception.DNSException(self.ODD)

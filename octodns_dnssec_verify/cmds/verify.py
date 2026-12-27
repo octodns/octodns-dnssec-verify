@@ -24,7 +24,7 @@ from ..observe import ZONE_BUDGET, Budget, observe
 from ..provider import InvalidRecordError, add_provider, provider_keys
 from ..render import FORMATS, Result
 from ..verdict import BROKEN, evaluate
-from ..zones import zone_details
+from ..zones import ZoneError, zone_details
 
 log = getLogger('DnssecVerify')
 
@@ -41,17 +41,14 @@ fully verified don't change the exit status.
 '''
 
 
-class ZoneError(Exception):
-    '''
-    A zone can't be checked.
-    '''
-
-
 def _error(e):
+    if isinstance(e, ZoneError):
+        # it's told as it is, what's quoted in it is escaped later
+        return str(e)
     # some of dnspython's have several lines
     message = ' '.join(str(e).split())
     name = e.__class__.__name__
-    if isinstance(e, (ZoneError, ManagerException, dns.exception.DNSException)):
+    if isinstance(e, (ManagerException, dns.exception.DNSException)):
         return message or name
     # they're not meant for users, some only make sense with their name
     return f'{name}: {message}' if message else name

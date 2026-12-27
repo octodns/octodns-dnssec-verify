@@ -17,7 +17,7 @@ if find_spec('octodns.dnssec') is None:
 
 # this imports dns.dnssec too, without the warnings that it gives
 from helpers import KSK_TEXT, ZSK_TEXT
-from signers import DnssecProvider, ListProvider
+from signers import DnssecProvider, ListProvider, PlainProvider
 
 from octodns.manager import Manager, ManagerException
 
@@ -506,6 +506,150 @@ class TestZoneDetails(TestCase):
             found = zone_details(manager)
             self.assertEqual(['one.org.'], [name for name, _, _ in found])
             self.assertIs(own, source.list_zones)
+
+    def test_refuses(self):
+        # one whose list_zones can't be replaced is asked each time, and all
+        # are left the way that they were
+        def zones(provider):
+            return provider.asked_for_zones()
+
+        class ReadOnly(PlainProvider):
+            list_zones = property(zones)
+
+        class Settable(PlainProvider):
+            own = None
+
+            def set(self, value):
+                self.own = value
+
+            list_zones = property(lambda s: s.own or zones(s), set)
+
+        class Slot(PlainProvider):
+            __slots__ = ('list_zones',)
+
+        class Strict(PlainProvider):
+            def __setattr__(self, name, value):
+                if name == 'list_zones':
+                    raise TypeError('no')
+                super().__setattr__(name, value)
+
+            def list_zones(self):
+                return zones(self)()
+
+        class Fails(PlainProvider):
+            @property
+            def list_zones(self):
+                raise ValueError('no')
+
+        for cls, times in (
+            (ReadOnly, 2),
+            (Settable, 1),
+            (Slot, 1),
+            (Strict, 1),
+            (Fails, 0),
+        ):
+            asked = []
+
+            def list_zones():
+                asked.append(cls)
+                return ['one.org.']
+
+            cls.asked_for_zones = lambda _: list_zones
+            with self.subTest(cls), self.manager({'*': ORG}) as found:
+                manager, _, _ = found
+                manager.providers['lister'] = provider = cls('lister')
+                if cls is Slot:
+                    provider.list_zones = list_zones
+                before = dict(vars(provider))
+                # it needs both ways of looking them up
+                with self.one_by_one(manager):
+                    details = zone_details(manager)
+                self.assertEqual(
+                    before.keys() - {'own'}, vars(provider).keys() - {'own'}
+                )
+                if times:
+                    self.assertEqual(['one.org.'], [n for n, _, _ in details])
+                    self.assertIs(
+                        list_zones,
+                        (
+                            provider.asked_for_zones()
+                            if cls is Strict
+                            else provider.list_zones
+                        ),
+                    )
+                else:
+                    self.assertEqual({'*': 'no'}, self.errors(details))
+                self.assertEqual(times, len(asked))
+
+    def test_none_of_its_own(self):
+        # that's put back too, it isn't the same as having none
+        with self.manager({'a.example.': ON}) as (manager, _, _):
+            source = manager.providers['lister']
+            source.list_zones = None
+            zone_details(manager)
+            self.assertIn('list_zones', vars(source))
+            self.assertIsNone(source.list_zones)
+
+    def test_not_a_name(self):
+        # core fails for one of these whether or not the dynamic zone has a
+        # rule that it could match
+        for odd in (None, 5):
+            for rule in ({}, {'glob': '*.org.'}, {'regex': 'org'}):
+                with (
+                    self.subTest(odd=odd, rule=rule),
+                    self.manager(
+                        {'*': {**ORG, **rule}}, [['one.org.', odd]]
+                    ) as (manager, _, _),
+                ):
+                    with self.assertRaises(Exception):
+                        manager.dnssec_details()
+                    found = zone_details(manager)
+                    self.assertEqual(
+                        ['one.org.', str(odd)], [n for n, _, _ in found]
+                    )
+                    self.assertEqual(
+                        {
+                            str(odd): f'The source "lister" lists "{odd}", '
+                            'that\'s no name of a zone'
+                        },
+                        self.errors(found),
+                    )
+
+    def test_shared_config(self):
+        # with a YAML anchor two dynamic zones have the same config. Core takes
+        # the rule out of it when it expands the first one, so the second one
+        # gets all that's left.
+        def shared(manager):
+            config = {**ORG, 'glob': '*.org.'}
+            zones = {'*.a.': config, 'a.example.': ON, '*.b.': config}
+            manager.config['zones'] = zones
+            return deepcopy(zones)
+
+        names = ['one.org.', 'one.net.']
+        with self.manager({}, [names]) as (manager, _, _):
+            shared(manager)
+            expected = list(manager.dnssec_details())
+            self.assertEqual(['a.example.', 'one.net.', 'one.org.'], expected)
+            before = shared(manager)
+            with patch.object(
+                manager,
+                'dnssec_details',
+                side_effect=[
+                    ManagerException('nope'),
+                    *[{n: {}} for n in expected],
+                ],
+            ):
+                found = zone_details(manager)
+            self.assertEqual([(n, {}, None) for n in expected], found)
+            self.assertEqual(before, manager.config['zones'])
+        # one that's wrong for any of them is told once
+        bad = 'd\xe9 j\xe0.net.'
+        with self.manager({}, [[*names, bad, 5]]) as (manager, _, _):
+            before = shared(manager)
+            found = zone_details(manager)
+            self.assertEqual([*expected, '5', bad], [n for n, _, _ in found])
+            self.assertEqual(['5', bad], list(self.errors(found)))
+            self.assertEqual(before, manager.config['zones'])
 
     def test_odd_names(self):
         # whatever a zone is called, the others are looked up

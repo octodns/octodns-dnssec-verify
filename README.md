@@ -73,7 +73,7 @@ If the only DS record that resolvers can use for your zone doesn't match what yo
 These steps are for a zone whose parent zone has no DS record yet:
 
 1. Turn on signing at your DNS provider. The zone keeps working as before, because resolvers don't check signatures without a DS record.
-1. Run `octodns-dnssec-verify` for the zone until it shows `First DS: go`. Until then, it lists what's in the way. This needs a DNS provider that reports the zone's keys to octoDNS. If octoDNS gets no DS record from the provider and knows of nothing at the provider that's in the way, the zone stays at `Not protected yet` without a `First DS` section, and the output says so. If it knows of something, such as that the provider is still changing how it signs the zone, the output has `First DS: no go` with the reason. Some zones never get a go, such as ones on the same nameservers as their parent zone and ones that several DNS providers sign. See [Limits](#limits).
+1. Run `octodns-dnssec-verify` for the zone until it shows `First DS: go`. Until then, it lists what's in the way. This needs a DNS provider that reports the zone's keys to octoDNS. If octoDNS gets no keys from the provider and knows of nothing at the provider that's in the way, the output has no `First DS` section. The status is then `Not protected yet` if the nameservers serve the zone signed, `Not protected` if they still serve it unsigned, and `Not verified` if none of them could be checked. If octoDNS knows of something, such as that the provider is still changing how it signs the zone, the output has `First DS: no go` with the reason. Some zones never get a go, such as ones on the same nameservers as their parent zone and ones that several DNS providers sign. See [Limits](#limits).
 1. Publish the DS record that it lists at your registrar.
 1. Run the command again until the zone's status is `Secure`. It can take a while for the parent zone to have the record.
 
@@ -199,10 +199,10 @@ The `reasons` of `first_ds` are empty when `go` is `true`. Otherwise, they're an
 
 | `reasons` | What's in the way |
 |---|---|
-| `algorithm-not-signed` | A nameserver's SOA record has no good signature with the DS record's algorithm. |
+| `algorithm-not-signed` | A nameserver's SOA record has no good signature with the DS record's algorithm, or that signature can't be verified with the keys that another nameserver serves. |
 | `check-limit` | A nameserver serves too many keys or signatures to check them all. |
 | `delegation-unknown` | The delegation couldn't be looked up. |
-| `dnskey-signature` | The key that the DS record is for has no good signature over a nameserver's DNSKEY records. |
+| `dnskey-signature` | The key that the DS record is for isn't known to have a good signature over every nameserver's DNSKEY records. |
 | `ds-unknown` | It isn't known whether the parent zone already has a DS record. |
 | `expires-soon` | A signature that the DS record depends on expires soon. |
 | `forbidden-algorithm` | The key's algorithm uses SHA-1. |
@@ -211,8 +211,7 @@ The `reasons` of `first_ds` are empty when `go` is `true`. Otherwise, they're an
 | `keys-not-in-use` | Your DNS provider reports no key that's in use for signing everywhere. |
 | `keys-not-shared` | A nameserver's signatures can't be checked with the keys that another one serves. |
 | `keys-without-ds` | Your DNS provider reports no key that octoDNS has a DS record for. |
-| `no-candidates` | octoDNS got no DS record from your DNS provider. |
-| `no-matching-key` | A nameserver serves no usable key that matches the DS record. |
+| `no-matching-key` | On a nameserver, no usable key matches the DS record, or the matching key doesn't sign the DNSKEY records. |
 | `not-answered` | A nameserver didn't give enough answers. |
 | `not-delegated` | The parent zone has no NS records for the zone. |
 | `not-ready` | Your DNS provider isn't ready for another reason. |

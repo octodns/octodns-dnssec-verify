@@ -7,15 +7,29 @@
 
 from contextlib import contextmanager
 from copy import deepcopy
+from inspect import getattr_static
 from logging import getLogger
 from types import SimpleNamespace
 
 from octodns.idna import IdnaError, idna_encode
-from octodns.manager import ManagerException
 
 from . import texts
 
 log = getLogger('DnssecVerify')
+
+# there's no such attribute, one can be None
+_MISSING = object()
+
+
+class ZoneError(Exception):
+    '''
+    A zone can't be checked, with a text for users.
+    '''
+
+
+def _message(e):
+    # in one line, some have several
+    return ' '.join(str(e).split())
 
 
 def _once(list_zones):
@@ -36,24 +50,50 @@ def _once(list_zones):
     return ret
 
 
+def _remember(provider):
+    # Makes a provider say the same zones each time, and returns what undoes
+    # that, None when there's nothing to remember.
+    if not hasattr(provider, 'list_zones'):
+        return None
+    attribute = getattr_static(type(provider), 'list_zones', None)
+    if hasattr(attribute, '__set__'):
+        # a property or a slot, that comes before what's in vars
+        own = provider.list_zones
+        provider.list_zones = _once(own)
+        return lambda: setattr(provider, 'list_zones', own)
+    attributes = vars(provider)
+    before = attributes.get('list_zones', _MISSING)
+    attributes['list_zones'] = _once(provider.list_zones)
+
+    def undo():
+        if before is _MISSING:
+            del attributes['list_zones']
+        else:
+            attributes['list_zones'] = before
+
+    return undo
+
+
 @contextmanager
 def _listed_once(manager):
     # What a source has can change any time. Within a run every lookup has to
     # see the same zones, or one that was there at first is left out without a
     # word. Core asks the provider each time, so that has to remember it.
-    replaced = []
+    undos = []
     try:
-        for provider in manager.providers.values():
-            if hasattr(provider, 'list_zones'):
-                replaced.append((provider, vars(provider).get('list_zones')))
-                provider.list_zones = _once(provider.list_zones)
+        for id, provider in manager.providers.items():
+            try:
+                undo = _remember(provider)
+            except Exception:
+                # one that doesn't allow that is asked each time
+                log.debug('_listed_once: %s refused', id, exc_info=True)
+                continue
+            if undo is not None:
+                undos.append(undo)
         yield
     finally:
-        for provider, own in replaced:
-            if own is None:
-                del provider.list_zones
-            else:
-                provider.list_zones = own
+        for undo in undos:
+            undo()
 
 
 class _Listed(object):
@@ -73,18 +113,18 @@ class _Listed(object):
         for name in self._source.list_zones():
             try:
                 self._check(name)
-            except (IdnaError, ManagerException) as e:
-                self.invalid.append((str(name), e))
+            except (IdnaError, ZoneError) as e:
+                self.invalid.append((name, e))
             else:
                 ret.append(name)
         return ret
 
     def _check(self, name):
         if name == '':
-            raise ManagerException(texts.LISTED_NAMELESS.format(source=self.id))
+            raise ZoneError(texts.LISTED_NAMELESS.format(source=self.id))
         # core would take one with a * for a dynamic zone
         if not isinstance(name, str) or name.startswith('*'):
-            raise ManagerException(
+            raise ZoneError(
                 texts.LISTED_INVALID.format(source=self.id, name=name)
             )
         idna_encode(name)
@@ -103,19 +143,23 @@ def _expand(manager):
     if '' in zones:
         # core fails for all zones when there's one
         del zones['']
-        failed[''] = ManagerException(texts.CONFIG_NAMELESS)
+        failed[''] = ZoneError(texts.CONFIG_NAMELESS)
     dynamic = {
         name: zones.pop(name) for name in list(zones) if name.startswith('*')
     }
     first = None
     for name, config in dynamic.items():
         if first is not None:
-            failed[name] = ManagerException(
-                texts.NOT_EXPANDED.format(dynamic=first, error=failed[first])
+            failed[name] = ZoneError(
+                texts.NOT_EXPANDED.format(
+                    dynamic=first, error=_message(failed[first])
+                )
             )
             continue
-        # one after the other like core does
-        zones[name] = deepcopy(config)
+        # One after the other like core does. That takes the rule out of the
+        # config, also for a later one that has the same with a YAML anchor.
+        rule = deepcopy(config)
+        zones[name] = config
         try:
             sources = [
                 _Listed(source)
@@ -131,6 +175,10 @@ def _expand(manager):
             continue
         for source in sources:
             for invalid, e in source.invalid:
+                if not isinstance(invalid, str):
+                    # core fails for one of these whichever ones it's for
+                    failed.setdefault(str(invalid), e)
+                    continue
                 # whether it would have been one of this one's
                 only = SimpleNamespace(
                     id=source.id, list_zones=lambda name=invalid: [name]
@@ -138,7 +186,7 @@ def _expand(manager):
                 # core private: _preprocess_zones, the dynamic zone's name can
                 # be anything that isn't the one that's listed
                 if manager._preprocess_zones(
-                    {f'*{invalid}': deepcopy(config)}, sources=[only]
+                    {f'*{invalid}': deepcopy(rule)}, sources=[only]
                 ):
                     failed.setdefault(invalid, e)
     return zones, failed, first
@@ -171,8 +219,8 @@ def _not_found(name, zones, unknown):
     except Exception:
         # core has something to say about that
         return None
-    return ManagerException(
-        text.format(zone=name, dynamic=dynamic, error=error)
+    return ZoneError(
+        text.format(zone=name, dynamic=dynamic, error=_message(error))
     )
 
 

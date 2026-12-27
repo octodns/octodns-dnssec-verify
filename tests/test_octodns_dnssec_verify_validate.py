@@ -589,14 +589,14 @@ class TestSignatures(ValidateTestCase):
 
 
 class TestLimits(ValidateTestCase):
-    def setUp(self):
+    def key(self, secret, flags):
         # always the same keys, the order that they and others are tried in
-        # depends on them
-        def key(secret, flags):
-            private = ec.derive_private_key(secret, ec.SECP256R1())
-            return private, make_dnskey(private, flags=flags)
+        # depends on them, and their key tags have to differ
+        private = ec.derive_private_key(secret, ec.SECP256R1())
+        return private, make_dnskey(private, flags=flags)
 
-        self.ksk, self.zsk = key(50387, 257), key(50389, 256)
+    def setUp(self):
+        self.ksk, self.zsk = self.key(50387, 257), self.key(50389, 256)
         self.ds = [ds_for(ZONE, self.ksk)]
         observed = signed_server((self.ksk, self.zsk), (self.ksk,), (self.zsk,))
         self.good = observed.soa.rrsig[0].to_text()
@@ -676,7 +676,11 @@ class TestLimits(ValidateTestCase):
 
     def test_with_other_keys(self):
         # the limits go for the keys that are given, not the ones it serves
-        other = make_key(flags=256)
+        other = self.key(50411, 256)
+        self.assertEqual(
+            3,
+            len({dns.dnssec.key_id(k[1]) for k in (self.ksk, self.zsk, other)}),
+        )
         observed = signed_server((self.ksk, other), (self.ksk,), (self.ksk,))
         fields = self.good.split()
         fields[6] = str(dns.dnssec.key_id(other[1]))

@@ -314,7 +314,7 @@ class ZoneFacts:
         records, whether the parent delegates to it or not: resolvers use the
         nameservers in those too, and there may be ones that weren't seen.
 
-        Addresses that this host has no way to don't count when their
+        Addresses that this host has no route to don't count when their
         nameserver answered at another one, see :attr:`set_aside`.
         '''
         aside = self.set_aside

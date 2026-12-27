@@ -499,9 +499,10 @@ def check_delegation(facts):
     ``delegation``, whether the parent's delegation and the zone's own NS
     records have the same nameservers: :data:`NOT_DELEGATED`,
     :data:`DS_WITHOUT_DELEGATION`, :data:`LOOKUP_FAILED`, :data:`SHARED` when
-    all of the parent's servers serve the zone too so there's no other
-    delegation, :data:`SHARED_UNSEEN` when some do and there may be one, with
-    those that aren't known to, :data:`NAMESERVER_ERROR`,
+    all of the parent's nameservers that were found serve the zone too,
+    :data:`SHARED_UNSEEN` when some do and there may be another delegation, see
+    :attr:`~octodns_dnssec_verify.observe.ZoneObservation.delegation_unseen`,
+    with those that aren't known to, :data:`NAMESERVER_ERROR`,
     :data:`NO_APEX_NS` when no server answered with NS records,
     :data:`MATCHES`, or :data:`MISMATCH` with the nameservers that aren't in
     all of them, :data:`ONLY_AT_PARENT`, :data:`ONLY_IN_ZONE` or
@@ -555,8 +556,8 @@ def check_nameservers_answer(facts):
     :data:`SOME_FAILED`, :data:`SOME_UNCHECKED` when none failed but a
     nameserver wasn't fully checked at any address,
     :data:`ADDRESSES_UNCHECKED` when each one was at another address,
-    :data:`FAMILY_UNREACHABLE` when that's only for this host having no way to
-    any IPv6 address, or IPv4, see
+    :data:`FAMILY_UNREACHABLE` when that's only for this host having no route to
+    the IPv6 ones, or the IPv4 ones, see
     :attr:`~octodns_dnssec_verify.observe.ZoneObservation.unreachable_family`,
     or
     :data:`NOT_DELEGATED`. The details have the addresses that didn't, with

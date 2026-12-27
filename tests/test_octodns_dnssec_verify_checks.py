@@ -46,6 +46,7 @@ from observations import (
     WRONG_SHA256,
     WRONG_SHA384,
     ZONE,
+    ZSK_DS,
     ZSK_TAG,
     answer,
     fixed,
@@ -71,6 +72,7 @@ from octodns_dnssec_verify.checks import (
     FOUND,
     INFO,
     KEY_DOESNT_SIGN,
+    KEY_MISMATCH,
     KEY_UNUSABLE,
     LEFTOVER,
     LOOKUP_FAILED,
@@ -79,6 +81,7 @@ from octodns_dnssec_verify.checks import (
     NAMESERVER_ERROR,
     NO_APEX_NS,
     NO_DNSKEY,
+    NO_SEP,
     NO_SOA,
     NONE,
     NONE_ANSWERED,
@@ -97,6 +100,8 @@ from octodns_dnssec_verify.checks import (
     SAME,
     SHA1_DIGEST,
     SHARED,
+    SIGNATURE_INVALID,
+    SIGNATURE_NOT_CURRENT,
     SKIPPED,
     SOA_UNSIGNED,
     SOME_CURRENT,
@@ -104,12 +109,14 @@ from octodns_dnssec_verify.checks import (
     SOME_FAILED,
     SOME_SIGNED,
     SOME_UNCHECKED,
+    SOME_UNDECIDED,
     STATUSES,
     SUITABLE,
     UNSUITABLE,
     UNUSABLE_KEYS,
     WARNING,
     WORKS,
+    WORKS_ON_SOME,
     ZONE_SIGNED,
     run_checks,
 )
@@ -202,6 +209,18 @@ class ChecksTestCase(TestCase):
         self.assertEqual(
             expected, {id: (f.status, f.code) for id, f in found.items()}
         )
+
+    def cant_check(self, key):
+        # stands in for cryptography that can't check signatures by a key
+        real = dns.dnssec.validate_rrsig
+
+        def validate_rrsig(rrset_, rrsig, keys, **kwargs):
+            ((rdata,),) = keys.values()
+            if rdata == key[1]:
+                raise dns.dnssec.UnsupportedAlgorithm()
+            return real(rrset_, rrsig, keys, **kwargs)
+
+        return patch('dns.dnssec.validate_rrsig', validate_rrsig)
 
     def no_cryptography(self):
         # stands in for cryptography that can't check any signature
@@ -393,10 +412,135 @@ class TestParentDsKeys(ChecksTestCase):
         for ds, reason in (
             (ds_for(ZONE, DSA), UNSUPPORTED_ALGORITHM),
             (f'1234 5 2 {"ab" * 32}', FORBIDDEN_ALGORITHM),
-            (GOST_DS, UNKNOWN_DIGEST_TYPE),
         ):
             check = self.keys(observed, parent_ds=(ds,))
             self.assert_finding(WARNING, NONE_USABLE, check, [reason])
+            # validators may use one whose digest can't be computed here
+            check = self.keys(observed, parent_ds=(GOST_DS, ds))
+            self.assert_finding(
+                SKIPPED, CANT_TELL, check, [UNKNOWN_DIGEST_TYPE, reason]
+            )
+        check = self.keys(observed, parent_ds=(GOST_DS,))
+        self.assert_finding(SKIPPED, CANT_TELL, check, [UNKNOWN_DIGEST_TYPE])
+
+    def test_key_mismatch(self):
+        # the digest is right, the key tag or the algorithm isn't
+        _, _, _, digest = KSK_DS.split()
+        for ds in (f'12345 13 2 {digest}', f'{KSK_TAG} 14 2 {digest}'):
+            check = self.keys(parent_ds=(ds,))
+            self.assert_finding(PROBLEM, NONE_WORK, check, [KEY_MISMATCH])
+            self.assertEqual(
+                [KSK_TAG] * 2, [m.key.key_tag for m in check.details[0].matches]
+            )
+
+    def test_works_on_some(self):
+        # neither server's keys are wrong in themselves, the DS leads nowhere
+        # on the second one
+        a, b, zsk = make_key(), make_key(), make_key(flags=256)
+        first = signed_server((a, zsk), (a,), (zsk,))
+        ds_a = ds_for(ZONE, a)
+        tag = dns.dnssec.key_id(a[1])
+        for keys, signers, expired, reason in (
+            ((b, zsk), (b,), (), NO_MATCHING_KEY),
+            ((a, b, zsk), (b,), (), KEY_DOESNT_SIGN),
+            ((a, b, zsk), (a, b), (a,), SIGNATURE_NOT_CURRENT),
+        ):
+            second = signed_server(keys, signers, (zsk,), expired, name=NS2)
+            found, facts = self.run_checks(first, second, parent_ds=(ds_a,))
+            check = found['parent-ds-keys']
+            self.assert_finding(PROBLEM, SOME_DONT_WORK, check, [WORKS_ON_SOME])
+            (detail,) = check.details
+            self.assertEqual([first], [m.server for m in detail.matches])
+            self.assertEqual([tag], [m.key.key_tag for m in detail.matches])
+            self.assertEqual(
+                [(facts.servers[1], reason)],
+                [(f.server, f.reason) for f in detail.failing],
+            )
+            self.assert_finding(PROBLEM, FAILS, found['chain'])
+            # another one that works there makes up for it, and the second
+            # DS record isn't wrong for not working on the first server
+            check = self.keys(first, second, parent_ds=(ds_a, ds_for(ZONE, b)))
+            self.assert_finding(PASSED, ALL_WORK, check, [WORKS, WORKS])
+            self.assertEqual([(), ()], [d.failing for d in check.details])
+
+    def test_fails_on_all(self):
+        # each server has why each DS record doesn't work there
+        check = self.keys(parent_ds=(WRONG_SHA256, OTHER_DS))
+        self.assert_finding(
+            PROBLEM, NONE_WORK, check, [DIGEST_MISMATCH, NO_MATCHING_KEY]
+        )
+        self.assertEqual(
+            [[DIGEST_MISMATCH] * 2, [NO_MATCHING_KEY] * 2],
+            [[f.reason for f in d.failing] for d in check.details],
+        )
+
+    def test_fails_where_unanswered(self):
+        # the second one's SOA record is missing, its keys are enough to tell
+        # that the DS doesn't work there but not how the server is seen
+        a, b, zsk = make_key(), make_key(), make_key(flags=256)
+        first = signed_server((a, zsk), (a,), (zsk,))
+        second = signed_server((b, zsk), (b,), (zsk,), name=NS2, soa=None)
+        found, facts = self.run_checks(
+            first, second, parent_ds=(ds_for(ZONE, a),)
+        )
+        self.assertEqual(VALIDATES, facts.any_digest)
+        self.assert_finding(
+            WARNING, SOME_DONT_WORK, found['parent-ds-keys'], [WORKS_ON_SOME]
+        )
+
+    def test_no_sep(self):
+        # it does work, the key isn't one that's meant for it
+        for parent_ds, reasons in (
+            ((ZSK_DS,), [NO_SEP]),
+            ((KSK_DS, ZSK_DS), [WORKS, NO_SEP]),
+        ):
+            found, _ = self.run_checks(parent_ds=parent_ds)
+            check = found['parent-ds-keys']
+            self.assert_finding(WARNING, NO_SEP, check, reasons)
+            self.assertEqual(
+                {ZSK_TAG}, {m.key.key_tag for m in check.details[-1].matches}
+            )
+            self.assert_finding(PASSED, VALIDATES, found['chain'])
+        # one that's known not to work matters more
+        check = self.keys(parent_ds=(ZSK_DS, OTHER_DS))
+        self.assert_finding(
+            WARNING, SOME_DONT_WORK, check, [NO_SEP, NO_MATCHING_KEY]
+        )
+
+    def test_some_undecided(self):
+        # more keys than signatures are checked, each has a DS and signs
+        keys = [make_key() for _ in range(MAX_SIGNATURES + 1)]
+        observed = signed_server(keys, keys, keys[:1])
+        parent_ds = [ds_for(ZONE, key) for key in keys]
+        check = self.keys(observed, parent_ds=parent_ds)
+        self.assert_finding(SKIPPED, SOME_UNDECIDED, check)
+        self.assertEqual(
+            [NOT_CHECKED] + [WORKS] * MAX_SIGNATURES,
+            sorted(d.reason for d in check.details),
+        )
+        # one that's known not to work next to them is another matter
+        check = self.keys(observed, parent_ds=(*parent_ds, OTHER_DS))
+        self.assert_finding(WARNING, SOME_DONT_WORK, check)
+
+        # it works on one server and can't be checked on the other
+        a, b, zsk = make_key(), make_key(), make_key(flags=256)
+        first = signed_server((a, zsk), (a,), (zsk,))
+        second = signed_server((b, zsk), (b,), (zsk,), name=NS2)
+        with self.cant_check(b):
+            check = self.keys(
+                first, second, parent_ds=(ds_for(ZONE, a), ds_for(ZONE, b))
+            )
+            # a's is known not to work there and b's may
+            self.assert_finding(
+                WARNING, SOME_DONT_WORK, check, [WORKS_ON_SOME, UNVERIFIABLE]
+            )
+            both = signed_server((a, b, zsk), (a, b), (zsk,))
+            check = self.keys(
+                both, parent_ds=(ds_for(ZONE, a), ds_for(ZONE, b))
+            )
+            self.assert_finding(
+                SKIPPED, SOME_UNDECIDED, check, [WORKS, UNVERIFIABLE]
+            )
 
     def test_doesnt_sign(self):
         a, b, zsk = make_key(), make_key(), make_key(flags=256)
@@ -406,6 +550,20 @@ class TestParentDsKeys(ChecksTestCase):
         self.assert_finding(PROBLEM, NONE_WORK, check, [KEY_DOESNT_SIGN])
         (match,) = check.details[0].matches
         self.assertEqual(b[1], match.key.rdata)
+        # there is one by it, it doesn't check out
+        check = self.keys(
+            good(dnskey_rrsigs=(DNSKEY_RRSIG_KSK.replace('0131', '0201'),))
+        )
+        self.assert_finding(PROBLEM, NONE_WORK, check, [SIGNATURE_INVALID])
+        # it isn't current, whether it checks out or not
+        for rrsig, now in (
+            (DNSKEY_RRSIG_KSK, EXPIRATION + 1),
+            (DNSKEY_RRSIG_KSK.replace('20260131', '20260105'), NOW),
+        ):
+            check = self.keys(good(dnskey_rrsigs=(rrsig,)), now=now)
+            self.assert_finding(
+                PROBLEM, NONE_WORK, check, [SIGNATURE_NOT_CURRENT]
+            )
         check = self.keys(observed, parent_ds=(ds_a, ds_b))
         self.assert_finding(
             WARNING, SOME_DONT_WORK, check, [WORKS, KEY_DOESNT_SIGN]
@@ -474,6 +632,20 @@ class TestDelegation(ChecksTestCase):
         found, _ = self.run_checks(good(ns=Answer()), ns2(ns=None))
         self.assert_finding(SKIPPED, NO_APEX_NS, found['delegation'])
 
+    def test_none_listed(self):
+        # an answer that the zone has no NS records lists none, one that's
+        # missing says nothing
+        first = good()
+        found, _ = self.run_checks(first, ns2(ns=Answer()))
+        check = found['delegation']
+        self.assert_finding(WARNING, MISMATCH, check, [NOT_ON_ALL] * 2)
+        self.assertEqual(
+            [(NS1, (first,)), (NS2, (first,))],
+            [(d.name, d.listed_by) for d in check.details],
+        )
+        found, _ = self.run_checks(first, ns2(ns=None))
+        self.assert_finding(PASSED, MATCHES, found['delegation'])
+
     def test_mismatch(self):
         old = dns.name.from_text('old.example.')
         first, second = good(ns=ns(NS1, NS2)), ns2(ns=ns(NS1, NS3))
@@ -538,6 +710,23 @@ class TestNameservers(ChecksTestCase):
         self.assert_finding(WARNING, SOME_FAILED, check, [NAMESERVER_ERROR])
         self.assertEqual(NS3, check.details[0].name)
         self.assertIsNone(check.details[0].server)
+
+    def test_partial(self):
+        # one that answered the SOA query did answer, signed or not, and that
+        # isn't being fully checked elsewhere
+        for soa in (good().soa, UNSIGNED_SOA):
+            for status, code in (
+                (NO_ANSWER, SOME_FAILED),
+                (UNCHECKED, SOME_UNCHECKED),
+            ):
+                check = self.answer(failed(status, soa=soa))
+                self.assert_finding(WARNING, code, check, [status])
+        # only its NS query wasn't made
+        partly = ns2(status=UNCHECKED, ns=None)
+        check = self.answer(good(), partly)
+        self.assert_finding(WARNING, SOME_UNCHECKED, check, [UNCHECKED])
+        check = self.answer(good(), partly, ns2(address='10.3.0.3'))
+        self.assert_finding(INFO, ADDRESSES_UNCHECKED, check, [UNCHECKED])
 
     def test_unchecked(self):
         for status in (UNREACHABLE, UNCHECKED):
@@ -653,8 +842,8 @@ class TestChain(ChecksTestCase):
             SKIPPED, CANT_TELL, found['chain'], [DS_DIGEST_TYPE]
         )
         self.assert_finding(
-            WARNING,
-            SOME_DONT_WORK,
+            SKIPPED,
+            SOME_UNDECIDED,
             found['parent-ds-keys'],
             [WORKS, UNKNOWN_DIGEST_TYPE],
         )
@@ -810,21 +999,27 @@ class TestSignatures(ChecksTestCase):
         # one that checks out has expired and a current one can't be checked,
         # that isn't known to fail
         ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
-        real = dns.dnssec.validate_rrsig
-
-        def validate_rrsig(rrset_, rrsig, keys, **kwargs):
-            ((rdata,),) = keys.values()
-            if rdata == z2[1]:
-                raise dns.dnssec.UnsupportedAlgorithm()
-            return real(rrset_, rrsig, keys, **kwargs)
-
-        with patch('dns.dnssec.validate_rrsig', validate_rrsig):
+        with self.cant_check(z2):
             found, _ = self.run_checks(
                 signed_server((ksk, z1, z2), (ksk,), (z1, z2), expired=(z1,)),
                 parent_ds=(ds_for(ZONE, ksk),),
             )
-        self.assert_finding(PASSED, SOME_CURRENT, found['signature-validity'])
+        check = found['signature-validity']
+        self.assert_finding(SKIPPED, CANT_TELL, check, [CURRENT, EXPIRED])
+        self.assertEqual(
+            dns.dnssec.key_id(z1[1]), check.details[1].signature.key_tag
+        )
         self.assert_finding(SKIPPED, CANT_TELL, found['chain'])
+        self.assert_finding(PASSED, VALID, found['soa-signature'])
+        # one that's known to fail matters more
+        with self.cant_check(z2):
+            found, _ = self.run_checks(
+                signed_server(
+                    (ksk, z1, z2), (ksk,), (z1, z2), expired=(ksk, z1)
+                ),
+                parent_ds=(ds_for(ZONE, ksk),),
+            )
+        self.assert_finding(PROBLEM, NOT_CURRENT, found['signature-validity'])
 
     def test_algorithm(self):
         ksk, zsk = make_key(5), make_key(5, flags=256)

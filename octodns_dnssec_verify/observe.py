@@ -2,6 +2,7 @@
 # Asks a zone's nameservers what they serve, directly
 #
 
+import errno
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from logging import getLogger
@@ -55,6 +56,18 @@ NO_ANSWER = 'no-answer'
 LAME = 'lame'
 #: The zone's time ran out first, this says nothing about the nameserver.
 UNCHECKED = 'unchecked'
+
+
+# What sending a query gives when this host has no way to an address, e.g. for
+# having no IPv6. Unlike a timeout or a refusal that says nothing about the
+# server.
+_NO_ROUTE_ERRNOS = {
+    errno.EADDRNOTAVAIL,
+    errno.EAFNOSUPPORT,
+    errno.EHOSTUNREACH,
+    errno.ENETDOWN,
+    errno.ENETUNREACH,
+}
 
 
 class BudgetExhaustedError(dns.exception.DNSException):
@@ -147,12 +160,18 @@ class ServerObservation:
     #: Whether the parent delegates to it, otherwise it's only in the zone's
     #: own NS records.
     in_parent: bool = True
+    #: Whether it was asked for being one of the parent's nameservers, when the
+    #: delegation is :attr:`~ZoneObservation.shared` and doesn't have it.
+    of_parent: bool = False
     soa: Answer | None = None
     dnskey: Answer | None = None
     ns: Answer | None = None
     #: The zone it serves instead, one above this one, when that's why it's
     #: :data:`LAME`.
     ancestor: dns.name.Name | None = None
+    #: Whether it's :data:`UNREACHABLE` because this host has no way to the
+    #: address, rather than for something else that went wrong.
+    no_route: bool = False
     #: Why the status isn't :data:`OK`. May quote DNS answers, escape it
     #: before showing it.
     error: str | None = None
@@ -186,6 +205,13 @@ class ZoneObservation:
     nameserver_errors: Mapping[dns.name.Name, str] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    #: Why the parent's nameservers don't make up for a delegation that's
+    #: :attr:`shared`: the ones that aren't known to serve the zone. Those that
+    #: do are in :attr:`servers` like any other nameserver. May quote DNS
+    #: answers, escape it before showing it.
+    parent_errors: Mapping[dns.name.Name, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
     #: Whether anything wasn't checked because the zone's time ran out.
     budget_exhausted: bool = False
 
@@ -205,6 +231,56 @@ class ZoneObservation:
         :class:`~octodns_dnssec_verify.lookup.Delegation`.
         '''
         return self.delegation is not None and self.delegation.shared
+
+    @property
+    def delegation_unseen(self):
+        '''
+        Whether the parent may have another delegation for the zone than what
+        was seen. When it's :attr:`shared` that takes one of its servers that
+        doesn't serve the zone itself. Without any the zone's own NS records
+        are all that resolvers get to see.
+        '''
+        return self.shared and bool(
+            self.parent_errors or not self.delegation.parent_nameservers
+        )
+
+    @property
+    def unreachable_family(self):
+        '''
+        ``IPv4`` or ``IPv6`` when this host has no way to any of the
+        nameservers' addresses of that kind and some address of the other kind
+        answered every query. None when there's no such family.
+        '''
+        for family, other in (('IPv6', 'IPv4'), ('IPv4', 'IPv6')):
+            servers = [s for s in self.servers if _family(s) == family]
+            if (
+                servers
+                and all(s.no_route for s in servers)
+                and any(
+                    s.status == OK and _family(s) == other for s in self.servers
+                )
+            ):
+                return family
+        return None
+
+    @property
+    def set_aside(self):
+        '''
+        The servers that don't count for whether the zone was fully looked at:
+        those of the :attr:`unreachable_family` whose nameserver answered every
+        query at another address.
+        '''
+        family = self.unreachable_family
+        answered = {s.name for s in self.servers if s.status == OK}
+        return tuple(
+            s
+            for s in self.servers
+            if family == _family(s) and s.name in answered
+        )
+
+
+def _family(server):
+    return 'IPv6' if ':' in server.address else 'IPv4'
 
 
 def _error(e):
@@ -281,10 +357,11 @@ def _ancestor(name, response):
     return None
 
 
-def _probe(zone_name, ns_name, address, in_parent, budget):
+def _probe(zone_name, ns_name, address, budget, **kwargs):
     '''
     Ask one of the zone's nameservers, at one of its addresses, for the zone's
     SOA, DNSKEY and NS records. It stops at the first query that fails.
+    ``kwargs`` are for the ServerObservation.
 
     :rtype: ServerObservation
     '''
@@ -292,6 +369,7 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
     status = OK
     error = None
     ancestor = None
+    no_route = False
     answers = {}
     for rdtype in (dns.rdatatype.SOA, dns.rdatatype.DNSKEY, dns.rdatatype.NS):
         type_text = dns.rdatatype.to_text(rdtype)
@@ -308,6 +386,7 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
                 error = f'{type_text} query: {_error(e)}'
             else:
                 status = UNREACHABLE
+                no_route = e.errno in _NO_ROUTE_ERRNOS
                 error = f'can\'t be reached from here: {_error(e)}'
             break
         except (EOFError, dns.exception.DNSException) as e:
@@ -346,10 +425,11 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
         name=ns_name,
         address=address,
         status=status,
-        in_parent=in_parent,
         ancestor=ancestor,
+        no_route=no_route,
         error=error,
         **answers,
+        **kwargs,
     )
 
 
@@ -361,6 +441,12 @@ def observe(zone_name, method='resolver', budget=None):
     those only in the zone's own NS records up to a total of
     :data:`MAX_NAMESERVERS`. The ones left out for that are in
     :attr:`ZoneObservation.nameserver_errors`.
+
+    When the parent's servers serve the zone too its side of the delegation
+    can't be seen. The parent's nameservers are asked as well then, up to a
+    total of :data:`MAX_NAMESERVERS` with those in the delegation. The ones that
+    serve the zone count as its nameservers, see
+    :attr:`ZoneObservation.parent_errors` for the others.
 
     The nameservers are asked directly whatever the ``method``, a resolver's
     answer wouldn't show differences between them. The zone's DS records at
@@ -408,36 +494,66 @@ def observe(zone_name, method='resolver', budget=None):
 
     servers = []
     nameserver_errors = {}
+    parent_errors = {}
+    too_many = (
+        f'it wasn\'t asked, the zone has more than {MAX_NAMESERVERS} '
+        'nameservers'
+    )
 
-    def ask(ns_names, in_parent):
-        for ns_name in ns_names:
-            # the parent's glue and the nameserver's own addresses, resolvers
-            # may use either
-            addresses = list(delegation.glue.get(ns_name, []))
-            try:
-                budget.check()
-                found = nameserver_addresses(zone_name, ns_name, method)
-            except BudgetExhaustedError as e:
-                found = Addresses([], e)
-            addresses.extend(a for a in found.addresses if a not in addresses)
-            if found.error is not None:
-                nameserver_errors[ns_name] = (
-                    'couldn\'t look up all of its addresses: '
-                    f'{_error(found.error)}'
-                )
-            elif not addresses:
-                nameserver_errors[ns_name] = 'it has no addresses'
-            # once the time has run out each is recorded as unchecked
-            for address in addresses:
-                servers.append(
-                    _probe(zone_name, ns_name, address, in_parent, budget)
-                )
+    def look_at(ns_name, **kwargs):
+        # what's at each of its addresses, and why there may be more of those
+        #
+        # the parent's glue and the nameserver's own addresses, resolvers may
+        # use either
+        addresses = list(delegation.glue.get(ns_name, []))
+        try:
+            budget.check()
+            found = nameserver_addresses(zone_name, ns_name, method)
+        except BudgetExhaustedError as e:
+            found = Addresses([], e)
+        addresses.extend(a for a in found.addresses if a not in addresses)
+        error = None
+        if found.error is not None:
+            error = (
+                f'couldn\'t look up all of its addresses: {_error(found.error)}'
+            )
+        elif not addresses:
+            error = 'it has no addresses'
+        # once the time has run out each is recorded as unchecked
+        return [
+            _probe(zone_name, ns_name, address, budget, **kwargs)
+            for address in addresses
+        ], error
 
-    ask(delegation.nameservers, True)
+    def add(ns_name, found, error):
+        servers.extend(found)
+        if error is not None:
+            nameserver_errors[ns_name] = error
+
+    for name in delegation.nameservers:
+        add(name, *look_at(name))
     # nameservers in the zone's own NS records that the parent doesn't
     # delegate to, resolvers may use them too, and those in theirs. Names
     # compare without regard to case.
     asked = set(delegation.nameservers)
+    # when the delegation is shared, resolvers get the zone's own records from
+    # the parent's servers that serve it, and its side of the delegation from
+    # the others
+    others = {}
+    for name in delegation.parent_nameservers:
+        if name in asked:
+            continue
+        if len(asked) + len(parent_errors) >= MAX_NAMESERVERS:
+            parent_errors[name] = too_many
+            continue
+        found, error = look_at(name, in_parent=False, of_parent=True)
+        if any(server.soa is not None for server in found):
+            asked.add(name)
+            add(name, found, error)
+        else:
+            # it's not one of the zone's, unless the NS records below say so
+            others[name] = found, error
+            parent_errors[name] = error or found[0].error
     while True:
         found = {
             rdata.target
@@ -449,18 +565,17 @@ def observe(zone_name, method='resolver', budget=None):
         room = max(0, MAX_NAMESERVERS - len(asked))
         if not names[:room]:
             break
-        ask(names[:room], False)
+        for name in names[:room]:
+            add(name, *(others.get(name) or look_at(name, in_parent=False)))
         asked.update(names[:room])
     for name in names:
-        nameserver_errors[name] = (
-            f'it wasn\'t asked, the zone has more than {MAX_NAMESERVERS} '
-            'nameservers'
-        )
+        nameserver_errors[name] = too_many
     return ZoneObservation(
         zone_name=zone_name,
         method=method,
         delegation=delegation,
         servers=tuple(servers),
         nameserver_errors=MappingProxyType(nameserver_errors),
+        parent_errors=MappingProxyType(parent_errors),
         budget_exhausted=budget.exhausted,
     )

@@ -244,6 +244,8 @@ class TestFindDelegation(LookupTestCase):
                 [dns.name.from_text(n) for n in ('ns.tests.', NS1)],
                 {},
                 True,
+                # from the root's referral
+                [dns.name.from_text('ns.tests.')],
             ),
             found,
         )
@@ -812,7 +814,14 @@ class TestResolverParentServers(LookupTestCase):
                 ('ns2.tests.', 'A'): dns.resolver.NoNameservers(),
             },
         )
-        self.assertEqual((TESTS, ['10.1.0.1', 'fd00::1:1']), found)
+        parent, addresses, ns_names = found
+        self.assertEqual(
+            (TESTS, ['10.1.0.1', 'fd00::1:1']), (parent, addresses)
+        )
+        self.assertEqual(
+            [dns.name.from_text(f'ns{i}.tests.') for i in (1, 2, 3)],
+            sorted(ns_names),
+        )
         self.assertEqual(
             [
                 'lookup: couldn\'t look up all of the addresses of ns2.tests.: '
@@ -826,7 +835,9 @@ class TestResolverParentServers(LookupTestCase):
             lambda: _resolver_parent_servers(NAME),
             answers={**RESOLVE, ('ns.tests.', 'AAAA'): dns.exception.Timeout()},
         )
-        self.assertEqual((TESTS, [TLD]), found)
+        self.assertEqual(
+            (TESTS, [TLD], [dns.name.from_text('ns.tests.')]), found
+        )
         self.assertEqual(1, len(logs))
         self.assertIn('all of the addresses of ns.tests.', logs[0])
 
@@ -855,14 +866,18 @@ class TestResolverParentServers(LookupTestCase):
             lambda: _resolver_parent_servers(dns.name.from_text(name)),
             answers=answers,
         )
-        self.assertEqual((TESTS, [TLD]), found)
+        self.assertEqual(
+            (TESTS, [TLD], [dns.name.from_text('ns.tests.')]), found
+        )
 
         # the case of the name in the answer doesn't matter
         found, _, _, _ = self.run_with(
             lambda: _resolver_parent_servers(dns.name.from_text('Leaf.TESTS.')),
             answers=answers,
         )
-        self.assertEqual((TESTS, [TLD]), found)
+        self.assertEqual(
+            (TESTS, [TLD], [dns.name.from_text('ns.tests.')]), found
+        )
 
     def test_fails(self):
         # the resolver fails, that isn't the same as not finding NS records

@@ -70,6 +70,7 @@ from octodns_dnssec_verify.checks import (
     EXPIRED,
     EXPIRES_SOON,
     FAILS_STRONGEST,
+    FAMILY_UNREACHABLE,
     FOUND,
     INFO,
     KEY_DOESNT_SIGN,
@@ -101,6 +102,7 @@ from octodns_dnssec_verify.checks import (
     SAME,
     SHA1_DIGEST,
     SHARED,
+    SHARED_UNSEEN,
     SIGNATURE_INVALID,
     SIGNATURE_NOT_CURRENT,
     SKIPPED,
@@ -708,10 +710,22 @@ class TestDelegation(ChecksTestCase):
         self.assert_finding(PASSED, MATCHES, found['delegation'])
 
     def test_shared(self):
+        # all of the parent's servers serve the zone too
+        delegation = Delegation(PARENT, [NS1, NS2], {}, True, [NS1])
+        found, _ = self.run_checks(delegation=delegation)
+        self.assert_finding(INFO, SHARED, found['delegation'])
+        # one isn't known to
+        found, _ = self.run_checks(
+            delegation=delegation, parent_errors={NS3: 'nope'}
+        )
+        check = found['delegation']
+        self.assert_finding(SKIPPED, SHARED_UNSEEN, check, [NAMESERVER_ERROR])
+        self.assertEqual(NS3, check.details[0].name)
+        # it isn't known what they are
         found, _ = self.run_checks(
             delegation=Delegation(PARENT, [NS1, NS2], {}, True)
         )
-        self.assert_finding(INFO, SHARED, found['delegation'])
+        self.assert_finding(SKIPPED, SHARED_UNSEEN, found['delegation'])
 
     def test_no_apex_ns(self):
         found, _ = self.run_checks(good(ns=Answer()), ns2(ns=None))
@@ -822,6 +836,46 @@ class TestNameservers(ChecksTestCase):
             self.assert_finding(INFO, ADDRESSES_UNCHECKED, check, [status])
             check = self.answer(good(), failed(status, name=NS2))
             self.assert_finding(WARNING, SOME_UNCHECKED, check, [status])
+
+    def test_family_unreachable(self):
+        def away(name, address):
+            return failed(
+                UNREACHABLE, name=name, address=address, no_route=True
+            )
+
+        first, second = away(NS1, 'fd00::1'), away(NS2, 'fd00::2')
+        found, facts = self.run_checks(good(), ns2(), first, second)
+        self.assert_finding(
+            INFO,
+            FAMILY_UNREACHABLE,
+            found['nameservers-answer'],
+            [UNREACHABLE] * 2,
+        )
+        self.assertEqual(facts.unchecked, facts.set_aside)
+        self.assertTrue(facts.complete)
+        # there's nothing more to say about them
+        self.assert_finding(PASSED, VALIDATES, found['chain'], [])
+
+        # the second one has no other address
+        found, facts = self.run_checks(good(), first, second)
+        self.assert_finding(
+            WARNING,
+            SOME_UNCHECKED,
+            found['nameservers-answer'],
+            [UNREACHABLE] * 2,
+        )
+        self.assertFalse(facts.complete)
+        self.assert_finding(PASSED, VALIDATES, found['chain'], [NOT_ANSWERED])
+
+        # another one's address wasn't checked for something else
+        other = failed(UNCHECKED, address='10.3.0.9')
+        check = self.answer(good(), ns2(), first, second, other)
+        self.assert_finding(
+            INFO,
+            ADDRESSES_UNCHECKED,
+            check,
+            [UNREACHABLE, UNREACHABLE, UNCHECKED],
+        )
 
     def test_signed(self):
         # each way not to be

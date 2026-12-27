@@ -64,6 +64,7 @@ DIFFERENT = 'different'
 DS_WITHOUT_DELEGATION = 'ds-without-delegation'
 EXPIRES_SOON = 'expires-soon'
 FAILS_STRONGEST = 'fails-strongest'
+FAMILY_UNREACHABLE = 'family-unreachable'
 FOUND = 'found'
 LEFTOVER = 'leftover'
 LOOKUP_FAILED = 'lookup-failed'
@@ -79,6 +80,7 @@ NOT_CURRENT = 'not-current'
 NOT_DELEGATED = 'not-delegated'
 SAME = 'same'
 SHARED = 'shared'
+SHARED_UNSEEN = 'shared-unseen'
 SOME_CURRENT = 'some-current'
 SOME_DONT_WORK = 'some-dont-work'
 SOME_FAILED = 'some-failed'
@@ -120,7 +122,9 @@ SIGNATURE_NOT_CURRENT = 'signature-not-current'
 SHA1_DIGEST = 'sha1-digest'
 #: A nameserver may have addresses that weren't asked, for a failed lookup, the
 #: number of nameservers or having none, see
-#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.nameserver_errors`.
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.nameserver_errors`. In
+#: ``delegation`` it's one of the parent's, see
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.parent_errors`.
 NAMESERVER_ERROR = 'nameserver-error'
 #: A nameserver is in the parent's delegation and no server's NS records.
 ONLY_AT_PARENT = 'only-at-parent'
@@ -495,7 +499,9 @@ def check_delegation(facts):
     ``delegation``, whether the parent's delegation and the zone's own NS
     records have the same nameservers: :data:`NOT_DELEGATED`,
     :data:`DS_WITHOUT_DELEGATION`, :data:`LOOKUP_FAILED`, :data:`SHARED` when
-    the parent's servers serve the zone too so the delegation can't be seen,
+    all of the parent's servers serve the zone too so there's no other
+    delegation, :data:`SHARED_UNSEEN` when some do and there may be one, with
+    those that aren't known to, :data:`NAMESERVER_ERROR`,
     :data:`NO_APEX_NS` when no server answered with NS records,
     :data:`MATCHES`, or :data:`MISMATCH` with the nameservers that aren't in
     all of them, :data:`ONLY_AT_PARENT`, :data:`ONLY_IN_ZONE` or
@@ -508,6 +514,12 @@ def check_delegation(facts):
         return Finding('delegation', INFO, NOT_DELEGATED)
     if observation.delegation is None:
         return Finding('delegation', SKIPPED, LOOKUP_FAILED)
+    if observation.delegation_unseen:
+        details = tuple(
+            NameserverDetail(name, NAMESERVER_ERROR)
+            for name in observation.parent_errors
+        )
+        return Finding('delegation', SKIPPED, SHARED_UNSEEN, details)
     if observation.shared:
         return Finding('delegation', INFO, SHARED)
     apex = [
@@ -542,7 +554,11 @@ def check_nameservers_answer(facts):
     every address: :data:`ALL_ANSWERED`, :data:`NONE_ANSWERED`,
     :data:`SOME_FAILED`, :data:`SOME_UNCHECKED` when none failed but a
     nameserver wasn't fully checked at any address,
-    :data:`ADDRESSES_UNCHECKED` when each one was at another address, or
+    :data:`ADDRESSES_UNCHECKED` when each one was at another address,
+    :data:`FAMILY_UNREACHABLE` when that's only for this host having no way to
+    any IPv6 address, or IPv4, see
+    :attr:`~octodns_dnssec_verify.observe.ZoneObservation.unreachable_family`,
+    or
     :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
     their status, and the nameservers that may have others,
     :data:`NAMESERVER_ERROR`.
@@ -575,8 +591,10 @@ def check_nameservers_answer(facts):
         status, code = WARNING, SOME_FAILED
     elif {detail.name for detail in details} - answered:
         status, code = WARNING, SOME_UNCHECKED
-    elif details:
+    elif len(details) > len(observation.set_aside):
         status, code = INFO, ADDRESSES_UNCHECKED
+    elif details:
+        status, code = INFO, FAMILY_UNREACHABLE
     else:
         status, code = PASSED, ALL_ANSWERED
     return Finding('nameservers-answer', status, code, details)
@@ -668,7 +686,8 @@ def check_chain(facts):
     records, with those, :data:`CANT_TELL`, also when only validators that use
     any digest type are known to validate it, or :data:`NOT_DELEGATED`. The
     details have the servers that aren't known to validate for both kinds,
-    whatever the code is those that didn't answer too, and why, see
+    whatever the code is those that didn't answer too but for the ones that
+    are :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`, and why, see
     :attr:`~octodns_dnssec_verify.validate.ServerFacts.any_digest` and
     ``strongest_digest``, it's the reason of the worst of the two.
     '''
@@ -691,7 +710,9 @@ def check_chain(facts):
             if server.any_digest.outcome == FAILS
             else server.strongest_digest
         )
-        if chain.outcome != VALIDATES:
+        if chain.outcome != VALIDATES and not any(
+            server is s for s in facts.set_aside
+        ):
             details.append(ServerDetail(server, chain.reason))
     if facts.any_digest == FAILS:
         status, code = PROBLEM, FAILS

@@ -333,6 +333,47 @@ class TestVerdict(TestCase):
         self.assert_verdict(
             PENDING, (SHARED_DELEGATION,), {'parent-ds', 'delegation'}, found
         )
+        # all of the parent's servers serve the zone too
+        covered = {'delegation': Delegation(PARENT, [NS1], {}, True, [NS1])}
+        found = look_up(server(), **covered)
+        self.assert_verdict(SECURE, (), {'chain'}, found)
+        found = look_up(server(), parent_ds=(), candidates=(KSK_DS,), **covered)
+        self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+        self.assertTrue(found.first_ds.go)
+        # not all of them
+        found = look_up(server(), parent_errors={NS3: 'nope'}, **covered)
+        self.assert_verdict(
+            UNVERIFIED, (SHARED_DELEGATION,), {'delegation'}, found
+        )
+
+    def test_family_unreachable(self):
+        away = {'status': UNREACHABLE, 'no_route': True}
+        first = failed(name=NS1, address='fd00::1', **away)
+        second = failed(address='fd00::2', **away)
+        found = look_up(server(), ns2(), first, second)
+        self.assert_verdict(SECURE, (), {'chain'}, found)
+        found = look_up(
+            server(), ns2(), first, second, parent_ds=(), candidates=(KSK_DS,)
+        )
+        self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+        self.assertTrue(found.first_ds.go)
+        # a nameserver without another address
+        found = look_up(server(), first, second)
+        self.assert_verdict(
+            UNVERIFIED, (INCOMPLETE,), {'nameservers-answer'}, found
+        )
+        found = look_up(
+            server(), first, second, parent_ds=(), candidates=(KSK_DS,)
+        )
+        self.assertFalse(found.first_ds.go)
+        self.assertEqual(
+            [(NOT_ANSWERED, 'fd00::2')],
+            [
+                (b.reason, b.server.observation.address)
+                for b in found.first_ds.blockers
+                if b.server is not None
+            ],
+        )
 
     def test_incomplete(self):
         for servers, kwargs in (

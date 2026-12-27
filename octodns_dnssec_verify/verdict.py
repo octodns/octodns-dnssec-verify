@@ -55,6 +55,9 @@ UNVERIFIED = 'unverified'
 #: It's signed, the parent has no DS records, so it isn't validated.
 PENDING = 'pending'
 #: Every validator validates it on every nameserver, whatever the reasons are.
+#: Addresses that this host has no way to at all, e.g. IPv6 ones, are left out as
+#: long as their nameservers have others, see
+#: :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`.
 SECURE = 'secure'
 
 # Why, next to the reasons in validate and, for PENDING, the ids of checks.
@@ -72,11 +75,11 @@ STRONGEST_FAILS = 'strongest-fails'
 #: UNVERIFIED and PENDING, not every address of every nameserver is covered, see
 #: :attr:`~octodns_dnssec_verify.validate.ZoneFacts.complete`.
 INCOMPLETE = 'incomplete'
-#: UNVERIFIED and PENDING, the parent's servers serve the zone too and answered with
-#: its own NS records, so the nameservers and addresses that the parent has for
-#: it weren't seen, see
-#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.shared`. It also blocks
-#: a first DS record.
+#: UNVERIFIED and PENDING, some of the parent's servers serve the zone too and
+#: answered with its own NS records, and it isn't known whether all of them do,
+#: so the parent may have others for it, see
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.delegation_unseen`. It
+#: also blocks a first DS record.
 SHARED_DELEGATION = 'shared-delegation'
 #: UNVERIFIED and PENDING, a server's SOA record isn't known to have a valid and
 #: current signature by a key that another one serves. Resolvers keep the DNSKEY
@@ -301,7 +304,7 @@ def _coverage_reasons(facts, pairs):
     # what the outcomes don't cover
     if not facts.complete:
         yield INCOMPLETE
-    if facts.observation.shared:
+    if facts.observation.delegation_unseen:
         yield SHARED_DELEGATION
     for _, _, reason in _keys_not_shared(pairs):
         yield reason
@@ -489,7 +492,7 @@ def _blockers(trial):
         yield Blocker(DELEGATION_UNKNOWN)
     if not trial.complete:
         yield Blocker(INCOMPLETE)
-    if observation.shared:
+    if observation.delegation_unseen:
         yield Blocker(SHARED_DELEGATION)
     if not trial.ds:
         yield Blocker(NO_CANDIDATES)
@@ -501,6 +504,8 @@ def _blockers(trial):
         else:
             yield Blocker(problem, ds)
     for server in trial.servers:
+        if any(server is s for s in trial.set_aside):
+            continue
         if server.signed:
             found = [
                 Blocker(reason, ds, server)

@@ -165,6 +165,11 @@ class TestOutput(CommandTestCase):
             'example.org.',
         )
         self.assertNotIn('example.org.', out)
+        # one that's fine but for a finding
+        _, out, _ = self.run_main(
+            '--brief', '--problems-only', 'failing.example.'
+        )
+        self.assertEqual('failing.example. Secure\n', out)
 
     def test_json(self):
         out = self.assert_output('verify.json', '--output-format', 'json')
@@ -286,12 +291,12 @@ class TestZones(CommandTestCase):
         self.assertIn('403 Forbidden', found['details'][0])
 
     def test_parent_ds_fails(self):
-        failed = dns.exception.DNSException('no\nway')
+        failed = dns.exception.DNSException('no\n\x1bway')
         self.zones['example.com.'] = seen('example.com.'), failed
         zone, err = self.zone('example.com.')
         self.assertEqual('unverified', zone['verdict']['status'])
         self.assertEqual(['ds-unknown'], zone['verdict']['reasons'])
-        self.assertIn('zone=example.com., the lookup failed: no way', err)
+        self.assertIn('zone=example.com., the lookup failed: no \\027way', err)
 
         # it's expected to when the zone isn't there
         self.zones['example.com.'] = (

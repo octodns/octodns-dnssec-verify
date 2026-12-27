@@ -207,6 +207,21 @@ class TestCheck(TestCase):
             )
             self.assertIn(expected, found.summary)
 
+    def test_names(self):
+        # the config has them, they're escaped all the same
+        key = {'dnskey': text(make_key()), 'state': 'active'}
+        for found in (target(KSK, key), target(), target(error='nope')):
+            evaluation = add_provider(
+                look_up(), provider_keys({'targets': {'a\x1b[31m': found}})
+            )
+            told = [
+                line
+                for f in explain(evaluation).findings
+                if f.check == 'dnskey-provider'
+                for line in f.details
+            ]
+            self.assertTrue(any('a\\027[31m' in line for line in told), told)
+
     def test_different(self):
         ns1 = server().name
         zsk = make_key(flags=256)

@@ -1,34 +1,34 @@
 signed.tests. Secure
-  The zone is signed, and validating resolvers accept it from every nameserver, at every address that was checked.
+  The zone is signed, and validating resolvers accept it from every address that was checked.
   - The nameservers' IPv6 addresses weren't checked, because this computer can't reach them.
 
 [Note] Every nameserver answered, but some of their addresses can't be reached from this computer.
   They aren't part of the result. To check them as well, use a computer that can reach them.
-  - None of the nameservers' IPv6 addresses can be reached from this computer. It may have no IPv6 connection.
+  - None of the IPv6 addresses that are known for the nameservers can be reached from this computer. It may have no IPv6 connection.
 
 [OK] The parent zone has 1 DS record for the zone.
   - 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
 
-[OK] On every nameserver, at every address that was checked, the zone's own NS records list the same nameservers as the delegation.
+[OK] At every address that was checked, the zone's own NS records list the same nameservers as the delegation.
 
-[OK] The zone is signed on every nameserver, at every address that was checked.
+[OK] The zone is signed at every address that was checked.
 
-[OK] The chain of trust from the parent zone to the zone works on every nameserver, at every address that was checked.
+[OK] The chain of trust from the parent zone to the zone works at every address that was checked.
 
 [OK] Every DS record in the parent zone matches a key that signs the zone's DNSKEY records.
-  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 works on every nameserver, at every address that was checked. It matches the key with key tag 64661, which signs the zone's DNSKEY records on nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2).
+  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 works at every address that was checked. It matches the key with key tag 64661, which signs the zone's DNSKEY records on nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2).
 
 [OK] Every DS record in the parent zone has a digest type that resolvers support.
 
-[OK] The zone's DNSKEY records have a correct signature on every nameserver, at every address that was checked.
+[OK] The zone's DNSKEY records have a correct signature at every address that was checked.
 
-[OK] The zone's SOA record has a correct signature on every nameserver, at every address that was checked.
+[OK] The zone's SOA record has a correct signature at every address that was checked.
 
-[OK] The signatures that were checked are valid now on every nameserver, at every address that was checked.
+[OK] At every address that was checked, the signatures that were checked are valid now.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 
-[OK] The DNSKEY records are the same on every nameserver, at every address that was checked.
+[OK] The DNSKEY records are the same at every address that was checked.
 
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
 Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.

@@ -5,11 +5,11 @@ signed.tests. Not verified
   Resolvers that get no answer from it have to try another one, which makes the zone slower.
   - Nameserver ns2.signed.tests. (10.3.0.2): at least one query wasn't answered (timed out).
 
-[Warning] The parent zone has a DS record that doesn't work on every nameserver that answered the query for its keys.
+[Warning] The parent zone has a DS record that doesn't work on at least one nameserver whose keys were seen.
   Resolvers only need one that works, so this isn't known to make anything fail.
-  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 works on every nameserver that answered the query for its keys. It matches the key with key tag 64661, which signs the zone's DNSKEY records on nameserver ns1.signed.tests. (10.3.0.1). It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because not all of the keys there were seen.
-  - The DS record 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd doesn't match any key that was seen. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameserver ns1.signed.tests. (10.3.0.1). It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because not all of the keys there were seen.
-  - The DS record 64661 13 2 abababababababababababababababababababababababababababababababab doesn't work on any nameserver that answered the query for its keys. A key with that key tag and algorithm is served by nameserver ns1.signed.tests. (10.3.0.1), but the record's digest doesn't match that key. It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because not all of the keys there were seen.
+  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 works on every nameserver that answered the query for the zone's keys. It matches the key with key tag 64661, which signs the zone's DNSKEY records on nameserver ns1.signed.tests. (10.3.0.1). It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because its keys weren't seen.
+  - The DS record 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd doesn't work on any nameserver that answered the query for the zone's keys. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameserver ns1.signed.tests. (10.3.0.1). It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because its keys weren't seen.
+  - The DS record 64661 13 2 abababababababababababababababababababababababababababababababab doesn't work on any nameserver that answered the query for the zone's keys. A key with that key tag and algorithm is served by nameserver ns1.signed.tests. (10.3.0.1), but the record's digest doesn't match that key. It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because its keys weren't seen.
 
 [OK] The parent zone has 3 DS records for the zone.
   - 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
@@ -29,7 +29,7 @@ signed.tests. Not verified
 
 [OK] The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.
 
-[OK] The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.
+[OK] On every nameserver that was seen serving the zone signed, the signatures that were checked are valid now.
   - Nameserver ns1.signed.tests. (10.3.0.1): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameserver ns1.signed.tests. (10.3.0.1): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 

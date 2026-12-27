@@ -3,7 +3,7 @@ signed.tests. Not delegated
 
 [Not known] No nameservers were checked, because the parent zone has none for the zone.
 
-[Not known] Whether the zone is signed wasn't checked, because the parent zone has no nameservers for it.
+[Not known] Whether the zone is signed wasn't checked, because the parent zone has no nameservers for the zone.
 
 [Note] The parent zone has no NS records for the zone.
   Resolvers find a zone's nameservers through these. If you want the zone to work, set its nameservers at your registrar.

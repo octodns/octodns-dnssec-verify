@@ -1,37 +1,37 @@
 signed.tests. Broken
-  Validating resolvers reject the zone's answers from every nameserver, at every address that was checked, so the zone doesn't work there for people who use those resolvers.
+  Validating resolvers reject the zone's answers from every address that was checked, so the zone doesn't work there for people who use those resolvers.
   - The nameservers' IPv6 addresses weren't checked, because this computer can't reach them.
 
 [Problem] The chain of trust from the parent zone to the zone is broken on at least one nameserver.
-  Validating resolvers treat the zone as bogus when they ask a nameserver where that's so.
+  Validating resolvers treat the zone as bogus when they ask one of the nameservers listed here.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): no usable key matches a DS record that resolvers use.
 
-[Problem] No DS record in the parent zone works on any nameserver, at any address that was checked.
+[Problem] No DS record in the parent zone works at any address that was checked.
   A DS record has to match a key that the zone's nameservers serve, and that key has to sign the zone's DNSKEY records.
-  - The DS record 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd doesn't match any key that was seen. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2).
+  - The DS record 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd doesn't work at any address that was checked. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2).
 
 [Note] Every nameserver answered, but some of their addresses can't be reached from this computer.
   They aren't part of the result. To check them as well, use a computer that can reach them.
-  - None of the nameservers' IPv6 addresses can be reached from this computer. It may have no IPv6 connection.
+  - None of the IPv6 addresses that are known for the nameservers can be reached from this computer. It may have no IPv6 connection.
 
 [OK] The parent zone has 1 DS record for the zone.
   - 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
 
-[OK] On every nameserver, at every address that was checked, the zone's own NS records list the same nameservers as the delegation.
+[OK] At every address that was checked, the zone's own NS records list the same nameservers as the delegation.
 
-[OK] The zone is signed on every nameserver, at every address that was checked.
+[OK] The zone is signed at every address that was checked.
 
 [OK] Every DS record in the parent zone has a digest type that resolvers support.
 
-[OK] The zone's DNSKEY records have a correct signature on every nameserver, at every address that was checked.
+[OK] The zone's DNSKEY records have a correct signature at every address that was checked.
 
-[OK] The zone's SOA record has a correct signature on every nameserver, at every address that was checked.
+[OK] The zone's SOA record has a correct signature at every address that was checked.
 
-[OK] The signatures that were checked are valid now on every nameserver, at every address that was checked.
+[OK] At every address that was checked, the signatures that were checked are valid now.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 
-[OK] The DNSKEY records are the same on every nameserver, at every address that was checked.
+[OK] The DNSKEY records are the same at every address that was checked.
 
 Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.
 Chain of trust: How a resolver gets from the parent zone to your records: the DS record vouches for one of your zone's keys, that key signs your zone's DNSKEY records, and those keys sign everything else.

@@ -30,21 +30,34 @@ from .checks import (
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED
 from .validate import (
+    DNSKEY_SIGNATURE,
+    DS_UNKNOWN,
     FAILS,
+    FORBIDDEN_ALGORITHM,
+    INVALID,
+    NO_KEY,
     NO_MATCHING_KEY,
     NOT_CHECKED,
     UNKNOWN,
     UNKNOWN_DIGEST_TYPE,
+    UNSUPPORTED_ALGORITHM,
     UNVERIFIABLE,
 )
-from .verdict import INCOMPLETE, KEYS_NOT_SHARED, SHARED_DELEGATION
+from .verdict import (
+    INCOMPLETE,
+    KEYS_NOT_SHARED,
+    NO_CANDIDATES,
+    SHARED_DELEGATION,
+)
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
-_EACH_RE = re.compile(r'<<(every|any) (\w+)>>')
-_SCOPE_RE = re.compile(r'<<(\w+)>>')
+_EACH_RE = re.compile(r'<<(?:(on|from) )?(every|any) (\w+)>>')
+_WORDS_RE = re.compile(r'<<(\w+)>>')
 # what a DS record is on a server where it works, and where it may
 _WORKS = {WORKS, NO_SEP}
 _MAY_WORK = {NOT_CHECKED, UNVERIFIABLE}
+# what's up with signatures on a server that validators reject for it
+_NOT_SIGNED = {FORBIDDEN_ALGORITHM, INVALID, NO_KEY, UNSUPPORTED_ALGORITHM}
 # more of an error than this doesn't help anyone
 _MAX_ERROR = 300
 
@@ -208,24 +221,31 @@ def _family(server):
     return 'IPv6' if ':' in server.address else 'IPv4'
 
 
+def _same_nameserver(some, others):
+    # whether a nameserver has addresses among both
+    names = {server.observation.name for server in some}
+    return any(server.observation.name in names for server in others)
+
+
 def _scope(facts, servers):
     '''
     What something that's so for some servers can be said of.
 
     :return: 0 when they're all that the zone has, 1 when they're all but those
-             that are left out because this host has no route to them, and 2
-             when there are others, or may be. It's the index of what to say in
-             :data:`~octodns_dnssec_verify.texts.EACH` and ``BY_SCOPE``.
+             that are left out because this host has no route to them, 2 when
+             there are other nameservers, or may be, and 3 when one of them has
+             another address that isn't among them. It's the index of what to
+             say in :data:`~octodns_dnssec_verify.texts.EACH` and ``BY_SCOPE``.
     :rtype: int
     '''
+    ids = {id(server) for server in (*servers, *facts.set_aside)}
+    others = [server for server in facts.servers if id(server) not in ids]
+    if _same_nameserver(servers, others):
+        return 3
     # the parent can have nameservers that weren't seen when it's shared
-    if not facts.complete or facts.observation.shared:
+    if others or not facts.complete or facts.observation.shared:
         return 2
-    ids = {id(server) for server in servers}
-    aside = {id(server) for server in facts.set_aside}
-    if ids != {id(server) for server in facts.servers} - aside:
-        return 2
-    return 1 if aside else 0
+    return 1 if facts.set_aside else 0
 
 
 def _scopes(facts):
@@ -247,8 +267,31 @@ def _scopes(facts):
         observation.shared
         or observation.nameserver_errors
         or observation.budget_exhausted
+        or any(s.status == UNCHECKED for s in observation.servers)
     )
     return {**ret, 'asked': 0 if all_asked else 2}
+
+
+def _either(facts):
+    # what's so of the zone, by the names in texts.EITHER
+    problems = {ds.problem for ds in facts.ds or ()}
+    # what a server fails for that another DS record can make up for
+    of_ds = {
+        server.any_digest.reason
+        for server in facts.servers
+        if server.any_digest.outcome == FAILS
+    } & {DNSKEY_SIGNATURE, NO_MATCHING_KEY}
+    unsigned = [s.observation for s in facts.servers if s.signed is False]
+    return {
+        'as_meant': all(
+            s.dnskey is not None and not s.dnskey.rrset for s in unsigned
+        ),
+        'no_check': FORBIDDEN_ALGORITHM in problems,
+        'or_accept': bool(of_ds) and UNKNOWN_DIGEST_TYPE in problems,
+        'provider_shows': any(server.signed for server in facts.servers),
+        'use_13': facts.ds == (),
+        'use_sha256': facts.ds is not None,
+    }
 
 
 def _capital_at(template, start, words):
@@ -263,18 +306,11 @@ class _Writer:
     Fills in one part of an explanation's text and keeps the terms it uses.
     '''
 
-    def __init__(self, facts):
+    def __init__(self, facts, **either):
+        # either has what's only so for this part, see texts.EITHER
         self._terms = {}
         self._scopes = _scopes(facts)
-        servers = facts.observation.servers
-        by_family = _grouped((_family(s), s) for s in servers)
-        #: The ones that this host has no route to any of the nameservers'
-        #: addresses in.
-        self.unreachable = [
-            family
-            for family, servers in by_family
-            if all(server.no_route for server in servers)
-        ]
+        self._either = {**_either(facts), **either}
 
     @property
     def terms(self):
@@ -283,13 +319,20 @@ class _Writer:
     def write(self, template, **values):
         # what's filled in comes last, it can't have any of the others
         def each(match):
-            which, name = match.groups()
-            words = texts.EACH[self._scopes[name]].format(
+            where, which, name = match.groups()
+            scope = self._scopes[name]
+            words = texts.EACH[scope].format(
                 which=which, those=texts.SCOPES[name]
             )
+            if where == 'on':
+                where = texts.ON[scope]
+            if where:
+                words = f'{where} {words}'
             return _capital_at(template, match.start(), words)
 
-        def scope(match):
+        def by_facts(match):
+            if match[1] in texts.EITHER:
+                return texts.EITHER[match[1]][self._either[match[1]]]
             name, words = texts.BY_SCOPE[match[1]]
             return words[self._scopes[name]]
 
@@ -298,8 +341,8 @@ class _Writer:
             self._terms[id] = True
             return _capital_at(template, match.start(), words)
 
+        template = _WORDS_RE.sub(by_facts, template)
         template = _EACH_RE.sub(each, template)
-        template = _SCOPE_RE.sub(scope, template)
         return _TERM_RE.sub(term, template).format(**values)
 
     def all_known(self, scope):
@@ -307,31 +350,17 @@ class _Writer:
         return self._scopes[scope] == 0
 
     def servers(self, observations, others=()):
-        # by name with their addresses, those of a family that can't be reached
-        # aren't worth listing each time. Others are names without any.
-        addresses = {}
-        families = []
-        for server in observations:
-            family = _family(server)
-            if family not in self.unreachable:
-                name = _name(server.name)
-                addresses.setdefault(name, []).append(server.address)
-            elif family not in families:
-                families.append(family)
+        # by name with their addresses, others are names without any
+        addresses = dict(
+            _grouped((_name(s.name), s.address) for s in observations)
+        )
         names = [
             f'{name} ({_untrusted(", ".join(dict.fromkeys(found)))})'
             for name, found in addresses.items()
         ]
         names += [n for n in map(_name, others) if n not in addresses]
-        items = [
-            *names,
-            *(texts.FAMILY_ADDRESSES.format(family=f) for f in families),
-        ]
-        text = _join(items)
-        if not names:
-            return text
         prefix = texts.NAMESERVER if len(names) == 1 else texts.NAMESERVERS
-        return f'{prefix} {text}'
+        return f'{prefix} {_join(names)}'
 
     def on_servers(self, template, observations, **values):
         servers = self.servers(observations)
@@ -370,15 +399,33 @@ def _unseen(facts):
     ], list(facts.observation.nameserver_errors)
 
 
+def _why_unseen(facts, servers, names):
+    # the names can have other addresses whose keys were seen
+    seen = {
+        server.name
+        for server in facts.observation.servers
+        if server.dnskey is not None
+    }
+    if seen & set(names):
+        return texts.KEYS_NOT_ALL_SEEN
+    if len({*names, *(server.name for server in servers)}) == 1:
+        return texts.KEY_UNSEEN
+    return texts.KEYS_UNSEEN
+
+
 def _ds_state(writer, detail):
     # what a DS record is going by all servers whose keys were seen
     reasons = {server.reason for server in detail.servers}
     if reasons <= _WORKS:
         return texts.DS_WORKS
     if reasons & _WORKS:
+        by_address = _same_nameserver(
+            [s.server for s in detail.servers if s.reason in _WORKS],
+            [s.server for s in detail.servers if s.reason not in _WORKS],
+        )
         if reasons <= _WORKS | _MAY_WORK:
-            return texts.DS_KNOWN_ON_SOME
-        return texts.DS_WORKS_ON_SOME
+            return texts.DS_KNOWN_ON_SOME[by_address]
+        return texts.DS_WORKS_ON_SOME[by_address]
     if reasons & _MAY_WORK:
         return texts.DS_MAY_WORK
     if reasons <= {NO_MATCHING_KEY, NO_DNSKEY}:
@@ -390,10 +437,10 @@ def _ds_state(writer, detail):
 
 
 def _ds_on_servers(writer, detail):
-    # the same reason can be about other keys on other servers
-    for (reason, keys), servers in _grouped(
-        ((s.reason, s.keys), s.server.observation) for s in detail.servers
-    ):
+    # A reason that names keys is about the ones that match the record's digest,
+    # and those are the same wherever they're served.
+    for reason, found in _grouped((s.reason, s) for s in detail.servers):
+        keys = found[0].keys
         values = {}
         if keys:
             values['keys'] = _tags(keys)
@@ -409,7 +456,7 @@ def _ds_on_servers(writer, detail):
         yield writer.ds(
             _lookup(texts.DS_ON_SERVERS, reason),
             detail.ds,
-            servers=writer.servers(servers),
+            servers=writer.servers([s.server.observation for s in found]),
             **values,
         )
 
@@ -428,7 +475,11 @@ def _ds_details(writer, finding, facts):
         ]
         if any(unseen):
             text.append(
-                writer.write(texts.DS_UNSEEN, servers=writer.servers(*unseen))
+                writer.write(
+                    texts.DS_UNSEEN,
+                    servers=writer.servers(*unseen),
+                    why=_why_unseen(facts, *unseen),
+                )
             )
         yield ' '.join(text)
 
@@ -461,6 +512,8 @@ def _server_details(writer, finding, details):
 
 
 def _nameserver_details(writer, finding, details, observation):
+    # those are told together, by NO_ROUTE_TO_FAMILY
+    aside = {id(server) for server in observation.set_aside}
     at_addresses = []
     for detail in details:
         if detail.reason in (NOT_ON_ALL, ONLY_AT_PARENT, ONLY_IN_ZONE):
@@ -475,7 +528,7 @@ def _nameserver_details(writer, finding, details, observation):
                 name=_name(detail.name),
                 error=_error(observation.nameserver_errors[detail.name]),
             )
-        elif _family(detail.server) not in writer.unreachable:
+        elif id(detail.server) not in aside:
             at_addresses.append(
                 ((detail.reason, _error(detail.server.error)), detail.server)
             )
@@ -556,8 +609,11 @@ def _details(writer, finding, facts):
     elif kind is SignatureDetail:
         yield from _signature_details(writer, finding.details)
     if finding.check == 'nameservers-answer':
-        for family in writer.unreachable:
-            yield writer.write(texts.NO_ROUTE_TO_FAMILY, family=family)
+        for family, servers in _grouped(
+            (_family(server), server) for server in observation.servers
+        ):
+            if all(server.no_route for server in servers):
+                yield writer.write(texts.NO_ROUTE_TO_FAMILY, family=family)
         if (
             observation.budget_exhausted
             and _nameservers_text(finding, observation) != texts.NOT_FINISHED
@@ -590,8 +646,33 @@ def _ds_use_unknown(facts):
     return None not in problems and UNKNOWN_DIGEST_TYPE in problems
 
 
+def _all_fail(finding):
+    # whether every server in the details is one that validators reject, there
+    # can be ones that aren't known to be, or that are fine
+    if finding.check == 'chain':
+        return all(
+            isinstance(d, ServerDetail) and d.server.any_digest.outcome == FAILS
+            for d in finding.details
+        )
+    return finding.check == 'nameservers-signed' or all(
+        d.reason in _NOT_SIGNED for d in finding.details
+    )
+
+
+def _none_fails(finding):
+    # whether no DS record is known not to work on some server
+    return all(
+        found.reason in _WORKS | _MAY_WORK
+        for detail in finding.details
+        if isinstance(detail, DsDetail)
+        for found in detail.servers
+    )
+
+
 def _finding(finding, facts):
-    writer = _Writer(facts)
+    writer = _Writer(
+        facts, listed=_all_fail(finding), none_fails=_none_fails(finding)
+    )
     found = _lookup(texts.FINDINGS, (finding.check, finding.code))
     if finding.check == 'nameservers-answer':
         found = _nameservers_text(finding, facts.observation) or found
@@ -648,14 +729,17 @@ def _blockers(writer, blockers):
     # Those that only differ in the servers are told once: first together with
     # all that a server doesn't get along with, then the servers that have the
     # same ones. What it doesn't get along with on its own is something else.
+    # The same one twice is told once.
     # Facts can't be keys, they are by their id.
     facts = {id(f): f for b in blockers for f in (b.ds, b.server, b.keys_from)}
     by_server = _grouped(
-        (
-            (b.reason, id(b.ds), id(b.server), b.keys_from is None),
-            id(b.keys_from),
+        dict.fromkeys(
+            (
+                (b.reason, id(b.ds), id(b.server), b.keys_from is None),
+                id(b.keys_from),
+            )
+            for b in blockers
         )
-        for b in blockers
     )
     for (reason, ds, keys_from), servers in _grouped(
         ((reason, ds, tuple(others)), server)
@@ -684,15 +768,20 @@ def _blockers(writer, blockers):
 
 
 def _first_ds(first_ds, facts):
-    writer = _Writer(facts)
     blockers = first_ds.blockers
     if facts.observation.delegation is None:
         # that goes without saying
         blockers = [b for b in blockers if b.reason != INCOMPLETE]
+    reasons = {b.reason for b in blockers}
+    writer = _Writer(facts, nothing_else=reasons == {SHARED_DELEGATION})
+    # that nothing was found that has to be put right
+    unknown = reasons <= {DS_UNKNOWN, NO_CANDIDATES, SHARED_DELEGATION}
     if first_ds.go:
         summary, meaning = texts.FIRST_DS_GO
-    elif {b.reason for b in blockers} == {SHARED_DELEGATION}:
+    elif unknown and SHARED_DELEGATION in reasons:
         summary, meaning = texts.FIRST_DS_SHARED
+    elif unknown and NO_CANDIDATES in reasons:
+        summary, meaning = texts.FIRST_DS_NOT_GIVEN
     else:
         summary, meaning = texts.FIRST_DS_BLOCKED
     one = len(first_ds.candidates) == 1
@@ -720,8 +809,10 @@ def explain(evaluation):
     Put what's known of a zone in words. When the parent has DS records that's
     only what they are, not what to do about them.
 
-    :param evaluation: What's known, see
-                       :func:`~octodns_dnssec_verify.verdict.evaluate`.
+    :param evaluation: What's known, as
+                       :func:`~octodns_dnssec_verify.verdict.evaluate` returns
+                       it. One that's put together in another way can lack what
+                       its reasons need, that isn't supported.
     :type evaluation: Evaluation
 
     :rtype: Explanation

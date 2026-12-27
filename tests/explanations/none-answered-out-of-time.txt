@@ -1,0 +1,28 @@
+signed.tests. Not verified
+  There aren't enough answers from the zone's nameservers to tell how it's set up.
+
+[Not known] No nameserver returned any NS records for the zone.
+  There's nothing to compare the delegation with.
+
+[Not known] None of the nameservers that were asked answered.
+  Either they don't work, or this computer can't reach them. There can be others that do work. The check sends DNS queries straight to each nameserver, on port 53 over UDP and TCP, and some networks block that.
+  - Nameserver ns1.signed.tests. (10.3.0.1): at least one query wasn't answered (no answer, timed out).
+  - Nameserver ns2.signed.tests. (10.3.0.2): not fully checked (the 60 seconds allowed for the zone ran out).
+  - The time for checking the zone ran out.
+
+[Not known] It isn't known whether the chain of trust from the parent zone to the zone works for all resolvers.
+  - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): there aren't enough answers to tell.
+
+[Not known] It isn't known whether any DS record in the parent zone works.
+
+[OK] The parent zone has 1 DS record for the zone.
+  - 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
+
+[OK] Every DS record in the parent zone has a digest type that resolvers support.
+
+NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
+Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
+Chain of trust: How a resolver gets from the parent zone to your records: the DS record vouches for one of your zone's keys, that key signs your zone's DNSKEY records, and those keys sign everything else.
+Parent zone: The zone one level up from yours. For example, the parent zone of example.com. is com.
+DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
+Digest: A fingerprint of a key. A DS record holds the digest of the key that it's for, and its digest type says how it's computed.

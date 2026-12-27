@@ -1,30 +1,30 @@
 signed.tests. Not protected yet
-  The zone is signed at every address that was checked, but the parent zone has no DS record for it, so resolvers don't check the signatures.
+  The zone is signed at every address that was checked, but the parent zone has no DS record for the zone, so resolvers don't check the signatures.
   - The nameservers' IPv6 addresses weren't checked, because this computer can't reach them.
 
-[Note] The zone is signed at every address that was checked, but the parent zone has no DS record for it.
+[Note] The zone is signed at every address that was checked, but the parent zone has no DS record for the zone.
   Resolvers only check a zone's signatures when the parent zone has a DS record for it.
 
 [Note] Every nameserver answered, but some of their addresses can't be reached from this computer.
   They aren't part of the result. To check them as well, use a computer that can reach them.
-  - None of the nameservers' IPv6 addresses can be reached from this computer. It may have no IPv6 connection.
+  - None of the IPv6 addresses that are known for the nameservers can be reached from this computer. It may have no IPv6 connection.
 
-[OK] On every nameserver, at every address that was checked, the zone's own NS records list the same nameservers as the delegation.
+[OK] At every address that was checked, the zone's own NS records list the same nameservers as the delegation.
 
-[OK] The zone is signed on every nameserver, at every address that was checked.
+[OK] The zone is signed at every address that was checked.
 
-[OK] The zone's DNSKEY records have a correct signature on every nameserver, at every address that was checked.
+[OK] The zone's DNSKEY records have a correct signature at every address that was checked.
 
-[OK] The zone's SOA record has a correct signature on every nameserver, at every address that was checked.
+[OK] The zone's SOA record has a correct signature at every address that was checked.
 
-[OK] The signatures that were checked are valid now on every nameserver, at every address that was checked.
+[OK] At every address that was checked, the signatures that were checked are valid now.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 
-[OK] The DNSKEY records are the same on every nameserver, at every address that was checked.
+[OK] The DNSKEY records are the same at every address that was checked.
 
 First DS: go
-  You can publish this DS record in the parent zone, usually through your registrar. The zone is ready for it on every nameserver, at every address that was checked.
+  You can publish this DS record in the parent zone, usually through your registrar. The zone is ready for it at every address that was checked.
   Once it's published, validating resolvers check the zone's signatures and refuse forged answers. From then on the zone has to stay signed, or it stops working for people who use those resolvers.
   * 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
   (The nameservers' IPv6 addresses weren't checked, because this computer can't reach them.)

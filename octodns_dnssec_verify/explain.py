@@ -4,7 +4,7 @@
 #
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 import dns.rdatatype
@@ -19,6 +19,7 @@ from .checks import (
     NOT_ON_ALL,
     ONLY_AT_PARENT,
     ONLY_IN_ZONE,
+    SOME_DONT_WORK,
     SOME_FAILED,
     SOME_UNCHECKED,
     WORKS,
@@ -44,10 +45,14 @@ from .validate import (
     UNVERIFIABLE,
 )
 from .verdict import (
+    DELEGATION_UNKNOWN,
     INCOMPLETE,
     KEYS_NOT_SHARED,
     NO_CANDIDATES,
+    NOT_DELEGATED,
     SHARED_DELEGATION,
+    _closest_ds,
+    _pending_reasons,
 )
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
@@ -58,6 +63,15 @@ _WORKS = {WORKS, NO_SEP}
 _MAY_WORK = {NOT_CHECKED, UNVERIFIABLE}
 # what's up with signatures on a server that validators reject for it
 _NOT_SIGNED = {FORBIDDEN_ALGORITHM, INVALID, NO_KEY, UNSUPPORTED_ALGORITHM}
+# what verdict has as a reason for a DS record that isn't one of its own, the
+# blockers of the zone have it already
+_OF_ZONE = {
+    DELEGATION_UNKNOWN,
+    INCOMPLETE,
+    NOT_DELEGATED,
+    SHARED_DELEGATION,
+    'nameservers-signed',
+}
 # more of an error than this doesn't help anyone
 _MAX_ERROR = 300
 
@@ -227,6 +241,12 @@ def _same_nameserver(some, others):
     return any(server.observation.name in names for server in others)
 
 
+def _differs(servers, value):
+    # whether it's something else at another address of the same nameserver
+    by_name = _grouped((s.observation.name, value(s)) for s in servers)
+    return any(len(set(found)) > 1 for _, found in by_name)
+
+
 def _scope(facts, servers):
     '''
     What something that's so for some servers can be said of.
@@ -282,13 +302,24 @@ def _either(facts):
         if server.any_digest.outcome == FAILS
     } & {DNSKEY_SIGNATURE, NO_MATCHING_KEY}
     unsigned = [s.observation for s in facts.servers if s.signed is False]
+    signed = [s for s in facts.servers if s.signed]
+    checked = [s for s in facts.servers if s.signed is not None]
+    keys_differ = _differs(signed, lambda s: frozenset(s.keys))
     return {
         'as_meant': all(
             s.dnskey is not None and not s.dnskey.rrset for s in unsigned
         ),
         'digest_unchecked': bool(of_ds) and UNKNOWN_DIGEST_TYPE in problems,
+        'keys_not_shared': keys_differ,
+        'keys_only_ask': keys_differ,
+        'keys_served': keys_differ,
         'no_check': FORBIDDEN_ALGORITHM in problems,
-        'provider_shows': any(server.signed for server in facts.servers),
+        'not_on_all': _differs(
+            [s for s in facts.servers if s.observation.ns is not None],
+            lambda s: frozenset(map(str, s.observation.ns.rrset or ())),
+        ),
+        'one_unsigned': _differs(checked, lambda s: s.signed),
+        'provider_shows': 2 if signed else bool(unsigned),
         'use_13': facts.ds == (),
         'use_sha256': facts.ds is not None,
     }
@@ -523,8 +554,13 @@ def _nameserver_details(writer, finding, details, observation):
                 servers=detail.listed_by and writer.servers(detail.listed_by),
             )
         elif detail.server is None:
+            known = {server.name for server in observation.servers}
             yield writer.write(
-                _lookup(texts.NAMESERVER_REASONS, detail.reason),
+                (
+                    _lookup(texts.NAMESERVER_REASONS, detail.reason)
+                    if detail.name in known
+                    else texts.NAMESERVER_NOT_ASKED
+                ),
                 name=_name(detail.name),
                 error=_error(observation.nameserver_errors[detail.name]),
             )
@@ -677,6 +713,13 @@ def _finding(finding, facts):
     if finding.check == 'nameservers-answer':
         found = _nameservers_text(finding, facts.observation) or found
     summary, meaning = (found, '') if isinstance(found, str) else found
+    if finding.code == SOME_DONT_WORK and not any(
+        found.reason not in _WORKS | _MAY_WORK
+        for detail in finding.details
+        for found in detail.servers
+    ):
+        # it's only that there's one that resolvers don't use
+        summary = texts.SOME_UNUSED
     if isinstance(meaning, dict):
         status = finding.status
         if UNKNOWN in meaning and _ds_use_unknown(facts):
@@ -698,6 +741,16 @@ def _finding(finding, facts):
     )
 
 
+def _closest(ds):
+    # what reasons need that are about the closest DS record, see Verdict
+    if ds is None:
+        return {}
+    return {
+        'closest_tag': ds.rdata.key_tag,
+        'closest_algorithm': _number(ds.rdata.algorithm, texts.ALGORITHMS),
+    }
+
+
 def _verdict(verdict, facts):
     writer = _Writer(facts)
     reasons = verdict.reasons
@@ -707,11 +760,10 @@ def _verdict(verdict, facts):
         reasons = reasons[1:]
     else:
         summary = _lookup(texts.VERDICTS, (verdict.status, None))
-    values = {'family': facts.observation.unreachable_family}
-    if verdict.closest is not None:
-        rdata = verdict.closest.rdata
-        values['closest_tag'] = rdata.key_tag
-        values['closest_algorithm'] = _number(rdata.algorithm, texts.ALGORITHMS)
+    values = {
+        'family': facts.observation.unreachable_family,
+        **_closest(verdict.closest),
+    }
     return VerdictText(
         status=verdict.status,
         reasons=verdict.reasons,
@@ -767,17 +819,42 @@ def _blockers(writer, blockers):
             yield writer.ds(template, ds, **values)
 
 
-def _first_ds(first_ds, facts):
+def _any_ds_needs(writer, facts, findings, reasons):
+    # What's in the way when there's no DS record to look at: what is for the
+    # one that has the least, among those for the keys that the zone has. When
+    # there's nothing it depends on which one is published.
+    # the zone is looked at as if the parent is known to have none
+    ds, blockers = _closest_ds(replace(facts, ds=()))
+    found = dict.fromkeys(_pending_reasons(facts, findings, blockers))
+    for reason in found:
+        if reason not in reasons | _OF_ZONE:
+            yield writer.write(
+                _lookup(texts.VERDICT_REASONS, reason), **_closest(ds)
+            )
+
+
+def _first_ds(first_ds, facts, findings):
     blockers = first_ds.blockers
     if facts.observation.delegation is None:
         # that goes without saying
         blockers = [b for b in blockers if b.reason != INCOMPLETE]
     reasons = {b.reason for b in blockers}
     writer = _Writer(facts, nothing_else=reasons == {SHARED_DELEGATION})
+    details = list(_blockers(writer, blockers))
+    needs = []
+    if not first_ds.candidates:
+        needs += _any_ds_needs(writer, facts, findings, reasons)
     # that nothing was found that has to be put right
-    unknown = reasons <= {DS_UNKNOWN, NO_CANDIDATES, SHARED_DELEGATION}
+    unknown = not needs and reasons <= {
+        DS_UNKNOWN,
+        NO_CANDIDATES,
+        SHARED_DELEGATION,
+    }
+    signed = {server.signed for server in facts.servers}
     if first_ds.go:
         summary, meaning = texts.FIRST_DS_GO
+    elif not first_ds.candidates and False in signed and True not in signed:
+        summary, meaning = texts.FIRST_DS_UNSIGNED
     elif unknown and SHARED_DELEGATION in reasons:
         summary, meaning = texts.FIRST_DS_SHARED
     elif unknown and NO_CANDIDATES in reasons:
@@ -792,7 +869,7 @@ def _first_ds(first_ds, facts):
         records=tuple(
             _untrusted(ds.rdata.to_text()) for ds in first_ds.candidates
         ),
-        details=tuple(dict.fromkeys(_blockers(writer, blockers))),
+        details=tuple(dict.fromkeys((*details, *needs))),
         notes=tuple(
             writer.write(
                 _lookup(texts.VERDICT_REASONS, note),
@@ -823,7 +900,11 @@ def explain(evaluation):
         zone=_name(facts.observation.zone_name),
         verdict=_verdict(evaluation.verdict, facts),
         findings=tuple(_finding(f, facts) for f in evaluation.findings),
-        first_ds=None if first_ds is None else _first_ds(first_ds, facts),
+        first_ds=(
+            None
+            if first_ds is None
+            else _first_ds(first_ds, facts, evaluation.findings)
+        ),
     )
 
 

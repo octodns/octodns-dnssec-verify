@@ -6,7 +6,7 @@ signed.tests. Not verified
 
 [Not known] None of the nameservers that were asked answered.
   Either they don't work, or this computer can't reach them. There can be others that do work. The check sends DNS queries straight to each nameserver, on port 53 over UDP and TCP, and some networks block that.
-  - Nameserver ns2.signed.tests.: not every address may have been checked (timed out).
+  - Nameserver ns2.signed.tests.: none of its addresses could be found (timed out), so it wasn't asked.
   - Nameserver ns1.signed.tests. (10.3.0.1): at least one query wasn't answered (no answer, timed out).
 
 [Not known] It isn't known whether the chain of trust from the parent zone to the zone works for all resolvers.

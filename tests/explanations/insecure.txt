@@ -12,9 +12,9 @@ signed.tests. Not protected
 [OK] Every nameserver answered at every address.
 
 First DS: no go
-  The zone isn't known to be ready for a DS record in the parent zone yet.
-  If one is published before this is sorted out, the zone may stop working for people who use validating resolvers.
-  - There's no DS record to publish. Your DNS provider shows it once it signs the zone.
+  The zone isn't signed, so there's no DS record to publish yet.
+  If one is published before the zone is signed, the zone may stop working for people who use validating resolvers.
+  - Your DNS provider shows the DS record once it signs the zone.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the zone isn't fully signed there: a DNSKEY record, the SOA record or one of their signatures is missing. With a DS record, validating resolvers that ask there reject the zone.
 
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
@@ -23,5 +23,5 @@ DS record: A record in the parent zone that tells resolvers that your zone is si
 DNSKEY record: One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it.
 NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
 Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
-Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.
 SOA record: A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too.
+Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.

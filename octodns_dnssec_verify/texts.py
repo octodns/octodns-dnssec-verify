@@ -62,7 +62,6 @@ from .checks import (
     UNUSABLE_KEYS,
     WARNING,
     WORKS,
-    WORKS_ON_SOME,
     ZONE_SIGNED,
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED, UNREACHABLE
@@ -817,41 +816,12 @@ NO_ROUTE_TO_FAMILY = (
     'computer. It may have no {family} connection.'
 )
 
-#: What a DS record is, going by the keys that are served. {servers} are the
-#: ones that it's so on, for those about a key that was seen.
+#: What's up with a DS record wherever it is.
 DS_REASONS = {
-    DIGEST_MISMATCH: '{Ds} is wrong. A key with that [[tag]] and '
-    '[[algorithm]] is served by {servers}, but the record\'s [[digest]] '
-    'doesn\'t match that key.',
     FORBIDDEN_ALGORITHM: '{Ds} isn\'t used by up-to-date resolvers. It\'s for '
     'a key with [[algorithm]] {ds_algorithm}, which uses SHA-1 and isn\'t '
     'safe any more.',
-    KEY_DOESNT_SIGN: '{Ds} doesn\'t work on <<any keys>>. It matches the key '
-    'with [[tag]] {keys}, but that key doesn\'t sign the zone\'s [[dnskeys]] '
-    'on {servers}.',
-    KEY_MISMATCH: '{Ds} is wrong. Its [[digest]] is that of the key with '
-    '[[tag]] {keys} and [[algorithm]] {key_algorithm} on {servers}, but the '
-    'record says [[tag]] {ds_tag} and [[algorithm]] {ds_algorithm}.',
-    KEY_UNUSABLE: '{Ds} doesn\'t work on <<any keys>>. It matches the key with '
-    '[[tag]] {keys} on {servers}, but resolvers don\'t use that key because '
-    '{problem}.',
-    NO_DNSKEY: '{Ds} doesn\'t match any key <<thats_served>>, there are none.',
-    NO_MATCHING_KEY: '{Ds} doesn\'t match any key <<thats_served>>. It\'s for '
-    'a key with [[tag]] {ds_tag} and [[algorithm]] {ds_algorithm}, which may '
-    'be an old one, or one at another DNS provider.',
-    NO_SEP: '{Ds} works. It matches the key with [[tag]] {keys}, which signs '
-    'the zone\'s [[dnskeys]] on {servers}. That key doesn\'t have the '
-    '[[sep]].',
-    NOT_CHECKED: '{Ds} may work. It matches the key with [[tag]] {keys}, but '
-    'there are too many [[signatures]] to check whether that key signs the '
-    'zone\'s [[dnskeys]] on {servers}.',
     SHA1_DIGEST: '{Ds} has a SHA-1 [[digest]], which isn\'t safe any more.',
-    SIGNATURE_INVALID: '{Ds} doesn\'t work on <<any keys>>. It matches the key '
-    'with [[tag]] {keys}, but that key\'s [[signature]] over the zone\'s '
-    '[[dnskeys]] is wrong on {servers}.',
-    SIGNATURE_NOT_CURRENT: '{Ds} doesn\'t work on <<any keys>>. It matches the '
-    'key with [[tag]] {keys}, but that key\'s [[signature]] over the zone\'s '
-    '[[dnskeys]] isn\'t valid now on {servers}.',
     SUPERSEDED_DIGEST_TYPE: '{Ds} isn\'t used by up-to-date resolvers. It has '
     'a SHA-1 [[digest]], and they ignore those next to a [[ds]] with a '
     'stronger one.',
@@ -860,37 +830,56 @@ DS_REASONS = {
     UNSUPPORTED_ALGORITHM: '{Ds} isn\'t used by up-to-date resolvers. It\'s '
     'for a key with [[algorithm]] {ds_algorithm}, which they aren\'t expected '
     'to support.',
-    UNVERIFIABLE: '{Ds} may work. It matches the key with [[tag]] {keys} on '
-    '{servers}, but that key\'s [[signature]] can\'t be checked on this '
-    'computer.',
-    WORKS: '{Ds} works. It matches the key with [[tag]] {keys}, which signs '
-    'the zone\'s [[dnskeys]] on {servers}.',
-    WORKS_ON_SOME: '{Ds} is only known to work on some nameservers. It '
-    'matches the key with [[tag]] {keys}, which signs the zone\'s [[dnskeys]] '
-    'on {servers}.',
 }
-WITHOUT_SEP = 'That key doesn\'t have the [[sep]].'
 
-#: Added for the servers where no other DS record is known to work either, when
-#: the above doesn't have them.
+#: What the others are going by all servers whose keys were seen, before where
+#: that's so. What's so on all of them says whether there may be more.
+DS_WORKS = '{Ds} works on <<every keys>>.'
+#: On some, and is known not to on others.
+DS_WORKS_ON_SOME = (
+    '{Ds} works on at least one nameserver, but not on all of them.'
+)
+#: On some, and may on the others.
+DS_KNOWN_ON_SOME = '{Ds} is only known to work on some nameservers.'
+#: On none that it's known of, but it may.
+DS_MAY_WORK = '{Ds} may work.'
+DS_FAILS = '{Ds} doesn\'t work on <<any keys>>.'
+#: Only when that's known of all nameservers.
+DS_WRONG = '{Ds} is wrong.'
+DS_NO_KEY = (
+    '{Ds} doesn\'t match any key <<thats_served>>. It\'s for a key with '
+    '[[tag]] {ds_tag} and [[algorithm]] {ds_algorithm}, which may be an old '
+    'one, or one at another DNS provider.'
+)
+
+#: What a DS record is on each of the {servers} whose keys were seen, {keys}
+#: are theirs.
 DS_ON_SERVERS = {
-    DIGEST_MISMATCH: 'It\'s wrong for {servers}: a key with its [[tag]] and '
-    '[[algorithm]] is served, but its [[digest]] doesn\'t match that key.',
-    KEY_DOESNT_SIGN: 'Its key doesn\'t sign the zone\'s [[dnskeys]] on '
-    '{servers}.',
-    KEY_MISMATCH: 'It\'s wrong for {servers}: the key with its [[digest]] has '
-    'another [[tag]] or [[algorithm]].',
-    KEY_UNUSABLE: 'Resolvers don\'t use the key that it matches on {servers}.',
+    DIGEST_MISMATCH: 'A key with that [[tag]] and [[algorithm]] is served by '
+    '{servers}, but the record\'s [[digest]] doesn\'t match that key.',
+    KEY_DOESNT_SIGN: 'It matches the key with [[tag]] {keys}, but that key '
+    'doesn\'t sign the zone\'s [[dnskeys]] on {servers}.',
+    KEY_MISMATCH: 'Its [[digest]] is that of the key with [[tag]] {keys} and '
+    '[[algorithm]] {key_algorithm} on {servers}, but the record says [[tag]] '
+    '{ds_tag} and [[algorithm]] {ds_algorithm}.',
+    KEY_UNUSABLE: 'It matches the key with [[tag]] {keys} on {servers}, but '
+    'resolvers don\'t use that key because {problem}.',
     NO_DNSKEY: 'No keys are served by {servers}.',
     NO_MATCHING_KEY: 'Its key isn\'t served by {servers}.',
-    NOT_CHECKED: 'It isn\'t known whether it works on {servers}, because there '
-    'are too many [[signatures]] to check.',
-    SIGNATURE_INVALID: 'Its key\'s [[signature]] over the zone\'s [[dnskeys]] '
-    'is wrong on {servers}.',
-    SIGNATURE_NOT_CURRENT: 'Its key\'s [[signature]] over the zone\'s '
-    '[[dnskeys]] isn\'t valid now on {servers}.',
-    UNVERIFIABLE: 'It isn\'t known whether it works on {servers}, because its '
-    'key\'s [[signature]] can\'t be checked on this computer.',
+    NO_SEP: 'It matches the key with [[tag]] {keys}, which signs the zone\'s '
+    '[[dnskeys]] on {servers}. That key doesn\'t have the [[sep]].',
+    NOT_CHECKED: 'It matches the key with [[tag]] {keys}, but there are too '
+    'many [[signatures]] to check whether that key signs the zone\'s '
+    '[[dnskeys]] on {servers}.',
+    SIGNATURE_INVALID: 'It matches the key with [[tag]] {keys}, but that '
+    'key\'s [[signature]] over the zone\'s [[dnskeys]] is wrong on {servers}.',
+    SIGNATURE_NOT_CURRENT: 'It matches the key with [[tag]] {keys}, but that '
+    'key\'s [[signature]] over the zone\'s [[dnskeys]] isn\'t valid now on '
+    '{servers}.',
+    UNVERIFIABLE: 'It matches the key with [[tag]] {keys} on {servers}, but '
+    'that key\'s [[signature]] can\'t be checked on this computer.',
+    WORKS: 'It matches the key with [[tag]] {keys}, which signs the zone\'s '
+    '[[dnskeys]] on {servers}.',
 }
 #: The same for the ones whose keys weren't seen, or not at every address.
 DS_UNSEEN = (

@@ -468,6 +468,15 @@ class TestParentDsKeys(ChecksTestCase):
             check = self.keys(first, second, parent_ds=(ds_a, ds_for(ZONE, b)))
             self.assert_finding(PASSED, ALL_WORK, check, [WORKS, WORKS])
             self.assertEqual([(), ()], [d.failing for d in check.details])
+            # what it is on each server is there all the same
+            self.assertEqual(
+                [(NS1, WORKS, [tag]), (second.name, reason)],
+                [
+                    (found.server.observation.name, found.reason)
+                    + (([k.key_tag for k in found.keys],) if i == 0 else ())
+                    for i, found in enumerate(check.details[0].servers)
+                ],
+            )
 
     def test_fails_on_all(self):
         # each server has why each DS record doesn't work there

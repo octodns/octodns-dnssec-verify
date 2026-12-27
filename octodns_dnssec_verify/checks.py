@@ -175,6 +175,19 @@ class ServerDetail:
 
 
 @dataclass(frozen=True)
+class DsServerDetail:
+    '''
+    What one of the parent's DS records is on a server.
+    '''
+
+    server: ServerFacts
+    reason: str
+    #: The server's keys that the reason is about, see
+    #: :attr:`DsDetail.matches`.
+    keys: tuple[Key, ...] = ()
+
+
+@dataclass(frozen=True)
 class DsDetail:
     '''
     One of the parent's DS records.
@@ -191,6 +204,10 @@ class DsDetail:
     #: work on and none of the strongest digest type is either, with what this
     #: one is there. Validators may use just those.
     failing: tuple[ServerDetail, ...] = ()
+    #: In ``parent-ds-keys``, what it is on each server that answered with its
+    #: keys, or that it has none, whatever other DS records are there. Empty
+    #: when validators don't use it.
+    servers: tuple[DsServerDetail, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -400,11 +417,12 @@ def _ds_detail(ds, found, unserved):
         for server, reason, _ in found
         if server in unserved and reason not in _WORKS
     )
+    servers = tuple(DsServerDetail(s, r, tuple(keys)) for s, r, keys in found)
     works = by_reason.get(WORKS, []) + by_reason.get(NO_SEP, [])
     if works and failing:
-        return DsDetail(ds, WORKS_ON_SOME, tuple(works), failing)
+        return DsDetail(ds, WORKS_ON_SOME, tuple(works), failing, servers)
     reason = next(r for r in _DS_REASONS if r in by_reason)
-    return DsDetail(ds, reason, tuple(by_reason[reason]), failing)
+    return DsDetail(ds, reason, tuple(by_reason[reason]), failing, servers)
 
 
 def check_parent_ds_keys(facts):
@@ -439,6 +457,7 @@ def check_parent_ds_keys(facts):
     :data:`NO_DNSKEY`. It's
     :data:`WORKS_ON_SOME` when it works on some and there are others in
     :attr:`DsDetail.failing`, which has what it is on each of those.
+    :attr:`DsDetail.servers` has that for all of them.
     '''
     if not facts.ds or not facts.servers:
         return None

@@ -2,7 +2,9 @@
 #
 #
 
+import warnings
 from contextlib import contextmanager
+from random import Random
 from unittest.mock import patch
 
 import dns.exception
@@ -13,6 +15,12 @@ import dns.rcode
 import dns.rdatatype
 import dns.resolver
 import dns.rrset
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
+
+with warnings.catch_warnings():
+    # it refers to deprecated parts of cryptography
+    warnings.simplefilter('ignore')
+    import dns.dnssec
 
 # A signed zone, signed.tests., generated once with a throwaway script using
 # dnspython 2.9.2 and cryptography: two new ECDSA P-256 (algorithm 13) keys
@@ -228,3 +236,81 @@ def fake_resolve(answers):
         )
 
     return resolve
+
+
+_NEW_PRIVATE_KEY = {
+    13: lambda: ec.generate_private_key(ec.SECP256R1()),
+    14: lambda: ec.generate_private_key(ec.SECP384R1()),
+    15: ed25519.Ed25519PrivateKey.generate,
+    16: ed448.Ed448PrivateKey.generate,
+}
+
+
+def make_key(algorithm=13, flags=257):
+    '''
+    A new key pair, the private key and its DNSKEY rdata.
+    '''
+    if algorithm in _NEW_PRIVATE_KEY:
+        private = _NEW_PRIVATE_KEY[algorithm]()
+    else:
+        private = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    return private, dns.dnssec.make_dnskey(
+        private.public_key(), algorithm, flags
+    )
+
+
+def colliding_keys():
+    '''
+    Two key signing keys with the same algorithm and key tag. RFC 4034
+    appendix B allows that, a few hundred keys find a pair.
+    '''
+    seen = {}
+    while True:
+        new = make_key()
+        tag = dns.dnssec.key_id(new[1])
+        if tag in seen:
+            return seen[tag], new
+        seen[tag] = new
+
+
+def lookalike_keys(key, count):
+    '''
+    DNSKEY rdatas with the same algorithm, flags and key tag as a key from
+    :func:`make_key`, sorted. A key tag is a sum over 16 bit words, so putting
+    those in another order keeps it. They aren't keys anything can sign with.
+    '''
+    public_key = key[1].key
+    words = [public_key[i : i + 2] for i in range(0, len(public_key), 2)]
+    shuffle = Random(50387).shuffle
+    ret = set()
+    while len(ret) < count:
+        shuffle(words)
+        ret.add(key[1].replace(key=b''.join(words)))
+    return sorted(ret - {key[1]})
+
+
+def ds_for(zone_name, key, digest_type=2):
+    '''
+    The text of the DS record for a key from :func:`make_key`.
+    '''
+    return dns.dnssec.make_ds(
+        zone_name,
+        key[1],
+        {1: 'SHA1', 2: 'SHA256', 4: 'SHA384'}[digest_type],
+        # SHA-1 as well
+        policy=dns.dnssec.allow_all_policy,
+    ).to_text()
+
+
+def sign(rrset_, key, inception, expiration):
+    '''
+    The text of the signature of an rrset by a key from :func:`make_key`.
+    '''
+    return dns.dnssec.sign(
+        rrset_,
+        key[0],
+        rrset_.name,
+        key[1],
+        inception=inception,
+        expiration=expiration,
+    ).to_text()

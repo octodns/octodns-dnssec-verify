@@ -173,7 +173,10 @@ class ZoneObservation:
     delegation: Delegation | None = None
     #: What kept the delegation from being found.
     delegation_error: dns.exception.DNSException | None = None
-    #: One for each address of each nameserver.
+    #: One for each address of each nameserver that was asked: all of the
+    #: delegation's, and those only in the zone's own NS records up to a total
+    #: of :data:`MAX_NAMESERVERS`. The ones left out for that are in
+    #: :attr:`nameserver_errors`.
     servers: tuple[ServerObservation, ...] = ()
     #: Why a nameserver may have addresses that were never asked: looking up
     #: some or all of them failed, it has none, or it wasn't asked at all for
@@ -352,10 +355,12 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
 
 def observe(zone_name, method='resolver', budget=None):
     '''
-    Look at a zone in live DNS: find its delegation at the parent and ask each
-    of its nameservers, those in the delegation and those only in the zone's
-    own NS records, at each of their addresses for the zone's SOA, DNSKEY and
-    NS records and their signatures.
+    Look at a zone in live DNS: find its delegation at the parent and ask its
+    nameservers, at each of their addresses, for the zone's SOA, DNSKEY and NS
+    records and their signatures. Those in the delegation are always asked,
+    those only in the zone's own NS records up to a total of
+    :data:`MAX_NAMESERVERS`. The ones left out for that are in
+    :attr:`ZoneObservation.nameserver_errors`.
 
     The nameservers are asked directly whatever the ``method``, a resolver's
     answer wouldn't show differences between them. The zone's DS records at

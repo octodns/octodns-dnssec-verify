@@ -1,6 +1,6 @@
 #
 # Puts what's known of a zone in words, for people who aren't DNSSEC experts.
-# The words themselves are in texts, no other module has any for users.
+# The words are in texts, this only picks and joins them.
 #
 
 import re
@@ -11,9 +11,14 @@ import dns.rdatatype
 
 from . import texts
 from .checks import (
+    NO_SEP,
+    NONE_ANSWERED,
     NOT_ON_ALL,
     ONLY_AT_PARENT,
     ONLY_IN_ZONE,
+    SOME_FAILED,
+    SOME_UNCHECKED,
+    WORKS,
     WORKS_ON_SOME,
     DsDetail,
     KeyDetail,
@@ -21,11 +26,14 @@ from .checks import (
     ServerDetail,
     SignatureDetail,
 )
-from .observe import UNCHECKED
-from .verdict import INCOMPLETE, KEYS_NOT_SHARED
+from .observe import LAME, NO_ANSWER, UNCHECKED
+from .validate import FAILS, UNKNOWN, UNKNOWN_DIGEST_TYPE
+from .verdict import INCOMPLETE, KEYS_NOT_SHARED, SHARED_DELEGATION
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
 _SEP_FLAG = 1
+# DS records with these are fine wherever else they weren't seen
+_KNOWN_TO_WORK = (WORKS, NO_SEP, WORKS_ON_SOME)
 # more of an error than this doesn't help anyone
 _MAX_ERROR = 300
 
@@ -119,7 +127,15 @@ class Explanation:
 def _untrusted(text):
     '''
     Text that came from the DNS or quotes it, with everything that could do
-    something to a terminal or a log escaped the way it is in names.
+    something to a terminal or a log escaped the way it is in names, and
+    backslashes, so that none can pass for that.
+    '''
+    return _name(str(text).replace('\\', '\\\\'))
+
+
+def _name(name):
+    '''
+    The same for a name, which has its backslashes escaped as it is.
     '''
 
     def escape(c):
@@ -127,17 +143,19 @@ def _untrusted(text):
             return f'\\{ord(c):03d}'
         return f'\\u{ord(c):04x}' if ord(c) < 0x10000 else f'\\U{ord(c):08x}'
 
-    return ''.join(c if c.isprintable() else escape(c) for c in str(text))
+    return ''.join(c if c.isprintable() else escape(c) for c in str(name))
 
 
 def _error(error):
-    text = _untrusted(error or 'the reason isn\'t known').rstrip('.')
+    # some of dnspython's have several lines
+    text = ' '.join(str(error or '').split()) or texts.ERROR_UNKNOWN
+    text = _untrusted(text).rstrip('.')
     return text if len(text) <= _MAX_ERROR else f'{text[:_MAX_ERROR]}...'
 
 
 def _join(items):
     *rest, last = items
-    return f'{", ".join(rest)} and {last}' if rest else last
+    return f'{", ".join(rest)} {texts.AND} {last}' if rest else last
 
 
 def _capital(text):
@@ -172,7 +190,7 @@ def _grouped(pairs):
 def _lookup(table, key):
     # everything there is has a text, tests see to that. If something's missed
     # it's still told that there's something.
-    return table.get(key) or f'There\'s no explanation for this: {key}.'
+    return table.get(key) or texts.MISSING.format(key=key)
 
 
 def _family(server):
@@ -211,15 +229,15 @@ class _Writer:
 
         return _TERM_RE.sub(term, template).format(**values)
 
-    def servers(self, observations):
+    def servers(self, observations, others=()):
         # by name with their addresses, those of a family that can't be reached
-        # aren't worth listing each time
+        # aren't worth listing each time. Others are names without any.
         addresses = {}
         families = []
         for server in observations:
             family = _family(server)
             if family not in self.unreachable:
-                name = _untrusted(server.name)
+                name = _name(server.name)
                 addresses.setdefault(name, []).append(server.address)
             elif family not in families:
                 families.append(family)
@@ -227,12 +245,16 @@ class _Writer:
             f'{name} ({_untrusted(", ".join(dict.fromkeys(found)))})'
             for name, found in addresses.items()
         ]
+        names += [n for n in map(_name, others) if n not in addresses]
         items = [
             *names,
-            *(f'the nameservers\' {family} addresses' for family in families),
+            *(texts.FAMILY_ADDRESSES.format(family=f) for f in families),
         ]
-        prefix = {0: '', 1: 'nameserver '}.get(len(names), 'nameservers ')
-        return prefix + _join(items)
+        text = _join(items)
+        if not names:
+            return text
+        prefix = texts.NAMESERVER if len(names) == 1 else texts.NAMESERVERS
+        return f'{prefix} {text}'
 
     def on_servers(self, template, observations, **values):
         servers = self.servers(observations)
@@ -240,7 +262,7 @@ class _Writer:
 
     def ds(self, template, ds, **values):
         rdata = ds.rdata
-        text = f'the DS record {_untrusted(rdata.to_text())}'
+        text = texts.DS_RECORD.format(record=_untrusted(rdata.to_text()))
         return self.write(
             template,
             **{
@@ -259,18 +281,32 @@ class _Writer:
         return self.write(_lookup(texts.KEY_PROBLEMS, problem))
 
 
-def _ds_details(writer, details):
-    for detail in details:
+def _unseen(facts):
+    # The servers whose keys weren't seen and the names of the nameservers that
+    # may have more. Not what's left out because its nameserver answered at
+    # another address.
+    aside = {id(server) for server in facts.set_aside}
+    return [
+        server.observation
+        for server in facts.servers
+        if server.observation.dnskey is None and id(server) not in aside
+    ], list(facts.observation.nameserver_errors)
+
+
+def _ds_details(writer, finding, facts):
+    unseen = _unseen(facts) if finding.check == 'parent-ds-keys' else ()
+    for detail in finding.details:
         keys = [match.key for match in detail.matches]
         values = {}
         if keys:
+            values['servers'] = writer.servers(
+                [match.server for match in detail.matches]
+            )
             algorithms = sorted({key.algorithm for key in keys})
-            values = {
-                'keys': _tags(keys),
-                'key_algorithm': _join(
-                    [_number(a, texts.ALGORITHMS) for a in algorithms]
-                ),
-            }
+            values['keys'] = _tags(keys)
+            values['key_algorithm'] = _join(
+                [_number(a, texts.ALGORITHMS) for a in algorithms]
+            )
             problems = dict.fromkeys(k.problem for k in keys if k.problem)
             if problems:
                 values['problem'] = _join(
@@ -284,15 +320,29 @@ def _ds_details(writer, details):
         ):
             line += ' ' + writer.write(texts.WITHOUT_SEP)
         yield line
-        failing = _grouped(
+        for reason, servers in _grouped(
             (f.reason, f.server.observation) for f in detail.failing
-        )
-        # not when that's what it is everywhere
-        if {reason for reason, _ in failing} != {detail.reason}:
-            for reason, servers in failing:
+        ):
+            # the line above has them when it's about keys that they serve
+            if reason != detail.reason or not keys:
                 yield writer.on_servers(
                     _lookup(texts.DS_ON_SERVERS, reason), servers
                 )
+        if (
+            any(unseen)
+            and detail.ds.problem is None
+            and detail.reason not in _KNOWN_TO_WORK
+        ):
+            servers = writer.servers(*unseen)
+            yield writer.write(texts.DS_UNSEEN, Servers=_capital(servers))
+
+
+def _only_strongest(server):
+    # it's not known to fail for resolvers that use any digest type
+    return (
+        server.any_digest.outcome != FAILS
+        and server.strongest_digest.outcome == FAILS
+    )
 
 
 def _server_details(writer, finding, details):
@@ -303,10 +353,15 @@ def _server_details(writer, finding, details):
             yield writer.on_servers(texts.KEYS_SERVED, servers, keys=keys)
         return
     reasons = texts.SERVER_REASONS[finding.check]
-    for reason, servers in _grouped(
-        (d.reason, d.server.observation) for d in details
+    for (reason, strongest), servers in _grouped(
+        (
+            (d.reason, finding.check == 'chain' and _only_strongest(d.server)),
+            d.server.observation,
+        )
+        for d in details
     ):
-        yield writer.on_servers(_lookup(reasons, reason), servers)
+        template = texts.STRONGEST_REASONS.get(reason) if strongest else None
+        yield writer.on_servers(template or _lookup(reasons, reason), servers)
 
 
 def _nameserver_details(writer, finding, details, observation):
@@ -315,13 +370,13 @@ def _nameserver_details(writer, finding, details, observation):
         if detail.reason in (NOT_ON_ALL, ONLY_AT_PARENT, ONLY_IN_ZONE):
             yield writer.write(
                 texts.NAMESERVER_REASONS[detail.reason],
-                name=_untrusted(detail.name),
+                name=_name(detail.name),
                 servers=detail.listed_by and writer.servers(detail.listed_by),
             )
         elif detail.server is None:
             yield writer.write(
                 _lookup(texts.NAMESERVER_REASONS, detail.reason),
-                name=_untrusted(detail.name),
+                name=_name(detail.name),
                 error=_error(observation.nameserver_errors[detail.name]),
             )
         elif _family(detail.server) not in writer.unreachable:
@@ -383,17 +438,17 @@ def _details(writer, finding, facts):
         error = observation.not_delegated
         if error is not None and not error.exists:
             yield writer.write(
-                texts.NAME_DOESNT_EXIST, parent=_untrusted(error.parent)
+                texts.NAME_DOESNT_EXIST, parent=_name(error.parent)
             )
         elif error is None and observation.delegation is None:
             yield writer.write(
                 texts.DELEGATION_ERROR,
-                error=_error(str(observation.delegation_error)),
+                error=_error(observation.delegation_error),
             )
     # each check's details are all of one kind
     kind = type(finding.details[0]) if finding.details else None
     if kind is DsDetail:
-        yield from _ds_details(writer, finding.details)
+        yield from _ds_details(writer, finding, facts)
     elif kind is ServerDetail:
         yield from _server_details(writer, finding, finding.details)
     elif kind is NameserverDetail:
@@ -407,34 +462,65 @@ def _details(writer, finding, facts):
     if finding.check == 'nameservers-answer':
         for family in writer.unreachable:
             yield writer.write(texts.NO_ROUTE_TO_FAMILY, family=family)
-        if observation.budget_exhausted and not _none_asked(observation):
+        if (
+            observation.budget_exhausted
+            and _nameservers_text(finding, observation) != texts.NOT_FINISHED
+        ):
             yield writer.write(texts.TIME_RAN_OUT)
 
 
-def _none_asked(observation):
-    return {server.status for server in observation.servers} == {UNCHECKED}
+def _nameservers_text(finding, observation):
+    # what the nameservers-answer check has one code for can have come about in
+    # different ways, None when its own text does
+    statuses = {server.status for server in observation.servers}
+    if finding.code == NONE_ANSWERED:
+        if not statuses:
+            return texts.NO_ADDRESSES
+        if statuses == {UNCHECKED}:
+            return texts.NOT_FINISHED
+        if LAME in statuses:
+            return texts.NONE_SERVES
+    if finding.code == SOME_FAILED and not statuses & {LAME, NO_ANSWER}:
+        # an address wasn't found, that says nothing about the nameserver
+        return texts.FINDINGS[(finding.check, SOME_UNCHECKED)]
+    return None
+
+
+def _ds_use_unknown(facts):
+    # whether it isn't known if the parent has a DS record that resolvers use
+    if facts.ds is None:
+        return True
+    problems = {ds.problem for ds in facts.ds}
+    return None not in problems and UNKNOWN_DIGEST_TYPE in problems
 
 
 def _finding(finding, facts):
     writer = _Writer(facts.observation)
     found = _lookup(texts.FINDINGS, (finding.check, finding.code))
+    if finding.check == 'nameservers-answer':
+        found = _nameservers_text(finding, facts.observation) or found
     summary, meaning = (found, '') if isinstance(found, str) else found
-    if finding.check == 'nameservers-answer' and _none_asked(facts.observation):
-        summary, meaning = texts.NOT_ASKED
     if isinstance(meaning, dict):
-        meaning = _lookup(meaning, finding.status)
+        status = finding.status
+        if UNKNOWN in meaning and _ds_use_unknown(facts):
+            status = UNKNOWN
+        meaning = _lookup(meaning, status)
     count = len(facts.ds or ())
+    details = tuple(_details(writer, finding, facts))
+    if finding.check != 'parent-ds-keys':
+        # the same can be so for several reasons that read alike, but there
+        # each line is about the DS record before it
+        details = tuple(dict.fromkeys(details))
     return FindingText(
         check=finding.check,
         status=finding.status,
         code=finding.code,
         title=_lookup(texts.FINDING_STATUSES, finding.status),
         summary=writer.write(
-            summary, count=f'{count} DS record{"" if count == 1 else "s"}'
+            summary, count=texts.DS_COUNT[count == 1].format(count=count)
         ),
         meaning=writer.write(meaning),
-        # the same can be so for several reasons that read alike
-        details=tuple(dict.fromkeys(_details(writer, finding, facts))),
+        details=details,
         terms=writer.terms,
     )
 
@@ -469,14 +555,19 @@ def _verdict(verdict, facts):
 def _blockers(writer, blockers):
     # Those that only differ in the servers are told once: first together with
     # all that a server doesn't get along with, then the servers that have the
-    # same ones. Facts can't be keys, they are by their id.
+    # same ones. What it doesn't get along with on its own is something else.
+    # Facts can't be keys, they are by their id.
     facts = {id(f): f for b in blockers for f in (b.ds, b.server, b.keys_from)}
     by_server = _grouped(
-        ((b.reason, id(b.ds), id(b.server)), id(b.keys_from)) for b in blockers
+        (
+            (b.reason, id(b.ds), id(b.server), b.keys_from is None),
+            id(b.keys_from),
+        )
+        for b in blockers
     )
     for (reason, ds, keys_from), servers in _grouped(
         ((reason, ds, tuple(others)), server)
-        for (reason, ds, server), others in by_server
+        for (reason, ds, server, _), others in by_server
     ):
         ds = facts[ds]
         servers = [facts[server] for server in servers]
@@ -506,16 +597,17 @@ def _first_ds(first_ds, facts):
     if facts.observation.delegation is None:
         # that goes without saying
         blockers = [b for b in blockers if b.reason != INCOMPLETE]
-    summary, meaning = (
-        texts.FIRST_DS_GO if first_ds.go else texts.FIRST_DS_BLOCKED
-    )
+    if first_ds.go:
+        summary, meaning = texts.FIRST_DS_GO
+    elif {b.reason for b in blockers} == {SHARED_DELEGATION}:
+        summary, meaning = texts.FIRST_DS_SHARED
+    else:
+        summary, meaning = texts.FIRST_DS_BLOCKED
     one = len(first_ds.candidates) == 1
     return FirstDsText(
         go=first_ds.go,
-        summary=writer.write(
-            summary, these='this DS record' if one else 'these DS records'
-        ),
-        meaning=writer.write(meaning),
+        summary=writer.write(summary, these=texts.THESE[one]),
+        meaning=writer.write(meaning, one=texts.ONE[one]),
         records=tuple(
             _untrusted(ds.rdata.to_text()) for ds in first_ds.candidates
         ),
@@ -545,7 +637,7 @@ def explain(evaluation):
     facts = evaluation.facts
     first_ds = evaluation.first_ds
     return Explanation(
-        zone=_untrusted(facts.observation.zone_name),
+        zone=_name(facts.observation.zone_name),
         verdict=_verdict(evaluation.verdict, facts),
         findings=tuple(_finding(f, facts) for f in evaluation.findings),
         first_ds=None if first_ds is None else _first_ds(first_ds, facts),

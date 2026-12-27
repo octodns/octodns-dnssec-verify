@@ -1,5 +1,5 @@
 signed.tests. Not verified
-  Validating resolvers accept the zone from every nameserver that was checked. Nameservers of the parent zone serve this zone too, so it couldn't be seen whether the parent zone lists others for it. That's a limit of this check, not a sign of a problem.
+  Up-to-date validating resolvers accept the zone from every nameserver that answered enough to tell. Nameservers of the parent zone serve this zone too, so it couldn't be seen whether the parent zone lists others for it. That's a limit of this check, not a sign of a problem.
 
 [Note] Nameservers of the parent zone serve this zone too, so the delegation couldn't be seen.
   They answer with the zone's own NS records instead. That's common when a zone is on the same nameservers as its parent zone, and it isn't a sign of a problem. It limits this check: if the parent zone lists other nameservers for the zone, those weren't checked.
@@ -7,35 +7,35 @@ signed.tests. Not verified
 [OK] The parent zone has 1 DS record for the zone.
   - 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4
 
-[OK] Every nameserver answered at every address.
+[OK] Every nameserver that was asked answered at every address.
 
-[OK] Every nameserver that answered serves the zone signed.
+[OK] Every nameserver that answered enough to tell serves the zone signed.
 
-[OK] The chain of trust from the parent zone to the zone works.
+[OK] The chain of trust from the parent zone to the zone works on every nameserver that answered enough to tell.
 
-[OK] Every DS record in the parent zone matches a key that signs the zone's DNSKEY records.
-  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 works. It matches the key with key tag 64661.
+[OK] Every DS record in the parent zone matches a key that was seen signing the zone's DNSKEY records.
+  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 matches the key with key tag 64661, which signs the zone's DNSKEY records on nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2).
 
-[OK] Every DS record in the parent zone has a kind of digest that resolvers support.
+[OK] Every DS record in the parent zone has a digest type that up-to-date resolvers support.
 
-[OK] The zone's DNSKEY records are signed correctly.
+[OK] The zone's DNSKEY records have a correct signature on every nameserver that was seen serving the zone signed.
 
-[OK] The zone's SOA record is signed correctly.
+[OK] The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.
 
-[OK] The zone's signatures are valid now.
+[OK] The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 
-[OK] The nameservers serve the same DNSKEY records.
+[OK] Every nameserver that was seen serving the zone signed has the same DNSKEY records.
 
 Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them.
-Parent zone: The zone one level up from yours, for example com. for example.com.
+Parent zone: The zone one level up from yours. For example, the parent zone of example.com. is com.
 Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
 NS records: The records that name a zone's nameservers. The parent zone has some for your zone, and your zone has its own. They're meant to be the same.
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
 Chain of trust: How a resolver gets from the parent zone to your records: the DS record vouches for one of your zone's keys, that key signs your zone's DNSKEY records, and those keys sign everything else.
-DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
-DNSKEY record: One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it.
 Key tag: A number that's computed from a key and used to refer to it.
+DNSKEY record: One of your zone's public keys. Your zone's nameservers serve it, and resolvers check signatures with it.
+DS record: A record in the parent zone that tells resolvers that your zone is signed and which of its keys to trust. You usually set it through your registrar.
 Digest: A fingerprint of a key. A DS record holds the digest of the key that it's for, and its digest type says how it's computed.
 SOA record: A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too.

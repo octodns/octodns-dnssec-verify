@@ -1,0 +1,421 @@
+#
+#
+#
+
+import sys
+from importlib import import_module
+from importlib.util import find_spec
+from unittest import SkipTest, TestCase
+from unittest.mock import patch
+
+import dns.exception
+import dns.flags
+import dns.name
+import dns.rcode
+import dns.resolver
+from helpers import FakeAuthoritativeServers, dns_referral, fake_resolve, rrset
+
+if find_spec('octodns.dnssec') is None:
+    # script/coverage still fails without it, nothing here can go unnoticed
+    raise SkipTest('needs a version of octoDNS with octodns.dnssec')
+
+from octodns_dnssec_verify.lookup import (
+    Delegation,
+    NotDelegatedError,
+    _resolver_parent_servers,
+    find_delegation,
+    nameserver_addresses,
+)
+
+ZONE = 'unit.tests.'
+NAME = dns.name.from_text(ZONE)
+TESTS = dns.name.from_text('tests.')
+# two root servers, IPv4 and IPv6
+ROOTS = (('a.root.', '10.0.0.1', 'fd00::1'), ('b.root.', '10.0.0.2', 'fd00::2'))
+ROOT = '10.0.0.1'
+ROOT2 = '10.0.0.2'
+# the tests. TLD's server
+TLD = '10.1.0.1'
+NS1 = 'ns1.unit.tests.'
+
+# what finds the tests. TLD's server with the system's resolver
+RESOLVE = {('tests.', 'NS'): ['ns.tests.'], ('ns.tests.', 'A'): [TLD]}
+
+
+def to_tests(name=ZONE, rdtype='NS', address=ROOT):
+    # the root refers name to the tests. TLD
+    return {
+        (address, name, rdtype): dns_referral(
+            'tests.', ['ns.tests.'], {'ns.tests.': [TLD]}
+        )
+    }
+
+
+class LookupTestCase(TestCase):
+    def setUp(self):
+        # core's own walk and the one here each have the root servers
+        for target in (
+            'octodns.dnssec.ROOT_SERVERS',
+            'octodns_dnssec_verify.lookup.ROOT_SERVERS',
+        ):
+            patcher = patch(target, ROOTS)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_with(self, func, replies=None, answers=None):
+        '''
+        Call func with DNS faked, returns what it returned or raised, the
+        servers, the resolver's mock and the log lines.
+        '''
+        servers = FakeAuthoritativeServers(replies or {})
+        with (
+            servers.patch(),
+            patch(
+                'dns.resolver.resolve', side_effect=fake_resolve(answers or {})
+            ) as resolve_mock,
+            patch('octodns_dnssec_verify.lookup.log') as log_mock,
+        ):
+            try:
+                ret = func()
+            except dns.exception.DNSException as e:
+                ret = e
+        logs = [c.args[0] % c.args[1:] for c in log_mock.info.call_args_list]
+        return ret, servers, resolve_mock, logs
+
+
+class TestFindDelegation(LookupTestCase):
+    def test_delegation(self):
+        referral = dns_referral(
+            ZONE,
+            [NS1, 'ns2.other.tests.', 'ns3.example.'],
+            {
+                NS1: ['10.2.0.1', 'fd00::2:1'],
+                'ns2.other.tests.': ['10.2.0.2'],
+                # out of the parent's bailiwick, not used
+                'ns3.example.': ['10.2.0.3'],
+                # not one of the nameservers, not used
+                'other.unit.tests.': ['10.2.0.4'],
+            },
+        )
+        # an additional record that isn't an address, not used
+        referral['additional'].append(rrset(NS1, 'TXT', '"nope"'))
+        expected = Delegation(
+            parent=TESTS,
+            # in DNSSEC's name order, by the labels from the right
+            nameservers=[
+                dns.name.from_text(n)
+                for n in ('ns3.example.', 'ns2.other.tests.', NS1)
+            ],
+            glue={
+                dns.name.from_text(NS1): ['10.2.0.1', 'fd00::2:1'],
+                dns.name.from_text('ns2.other.tests.'): ['10.2.0.2'],
+            },
+            shared=False,
+        )
+        replies = {**to_tests(), (TLD, ZONE, 'NS'): referral}
+
+        # from the root, without the system's resolver
+        found, servers, resolve_mock, logs = self.run_with(
+            lambda: find_delegation(ZONE, 'authoritative'), replies
+        )
+        self.assertEqual(expected, found)
+        resolve_mock.assert_not_called()
+        # the zone's own servers weren't asked
+        self.assertEqual(
+            [('udp', ROOT, ZONE, 'NS'), ('udp', TLD, ZONE, 'NS')], servers.asked
+        )
+        for query in servers.queries:
+            self.assertFalse(query.flags & dns.flags.RD)
+        self.assertEqual(
+            [
+                'lookup: zone=unit.tests., 10.0.0.1, for ., referred '
+                'unit.tests. NS to tests.: ns.tests.',
+                'lookup: zone=unit.tests., 10.1.0.1, for tests., referred '
+                'unit.tests. NS to unit.tests.: ns3.example., '
+                'ns2.other.tests., ns1.unit.tests.',
+            ],
+            logs,
+        )
+
+        # the resolver finds the parent's servers, they're asked directly
+        found, servers, _, _ = self.run_with(
+            lambda: find_delegation(ZONE), replies, RESOLVE
+        )
+        self.assertEqual(expected, found)
+        self.assertEqual([('udp', TLD, ZONE, 'NS')], servers.asked)
+
+    def test_not_delegated(self):
+        for method in ('authoritative', 'resolver'):
+            # the parent says it doesn't exist
+            e, _, _, logs = self.run_with(
+                lambda: find_delegation(ZONE, method),
+                {
+                    **to_tests(),
+                    (TLD, ZONE, 'NS'): {
+                        'aa': True,
+                        'rcode': dns.rcode.NXDOMAIN,
+                    },
+                },
+                RESOLVE,
+            )
+            self.assertIsInstance(e, NotDelegatedError)
+            self.assertEqual(
+                'the authoritative servers for tests. say unit.tests. '
+                'doesn\'t exist, it isn\'t delegated in public DNS',
+                str(e),
+            )
+            self.assertEqual(TESTS, e.parent)
+            self.assertFalse(e.exists)
+            self.assertEqual(
+                'lookup: zone=unit.tests., 10.1.0.1, for tests., answered '
+                'unit.tests. NS: NXDOMAIN',
+                logs[-1],
+            )
+
+            # it's a name in the parent zone
+            e, _, _, _ = self.run_with(
+                lambda: find_delegation(ZONE, method),
+                {**to_tests(), (TLD, ZONE, 'NS'): {'aa': True}},
+                RESOLVE,
+            )
+            self.assertIsInstance(e, NotDelegatedError)
+            self.assertEqual(
+                'the authoritative servers for tests. have no delegation for '
+                'unit.tests., it\'s a name inside tests. rather than a zone of '
+                'its own',
+                str(e),
+            )
+            self.assertEqual(TESTS, e.parent)
+            self.assertTrue(e.exists)
+
+    def test_shared(self):
+        # the parent's servers serve the zone too and answer for its apex
+        found, _, _, _ = self.run_with(
+            lambda: find_delegation(ZONE, 'authoritative'),
+            {
+                **to_tests(),
+                (TLD, ZONE, 'NS'): {
+                    'aa': True,
+                    'answer': [rrset(ZONE, 'NS', 'ns.tests.', NS1)],
+                },
+            },
+        )
+        self.assertEqual(
+            Delegation(
+                TESTS,
+                [dns.name.from_text(n) for n in ('ns.tests.', NS1)],
+                {},
+                True,
+            ),
+            found,
+        )
+
+    def test_unusable_responses(self):
+        # one root server fails with authority, the next one's referral
+        # doesn't lead to the zone and the others time out
+        e, servers, _, logs = self.run_with(
+            lambda: find_delegation(ZONE, 'authoritative'),
+            {
+                (ROOT, ZONE, 'NS'): {'aa': True, 'rcode': dns.rcode.SERVFAIL},
+                (ROOT2, ZONE, 'NS'): dns_referral('example.', ['ns.example.']),
+            },
+        )
+        self.assertNotIsInstance(e, NotDelegatedError)
+        self.assertEqual(
+            'no usable response from the servers for . to unit.tests. NS',
+            str(e),
+        )
+        self.assertEqual(
+            [
+                'lookup: zone=unit.tests., unusable response from 10.0.0.1, '
+                'for ., to unit.tests. NS: authoritative SERVFAIL',
+                'lookup: zone=unit.tests., unusable response from 10.0.0.2, '
+                'for ., to unit.tests. NS: a referral to example. isn\'t '
+                'closer to unit.tests.',
+            ],
+            logs[:2],
+        )
+        self.assertEqual(
+            [ROOT, ROOT2, 'fd00::1', 'fd00::2'],
+            [address for _, address, _, _ in servers.asked],
+        )
+
+        # the first fails, the second's referral is used
+        found, _, _, _ = self.run_with(
+            lambda: find_delegation(ZONE, 'authoritative'),
+            {
+                **to_tests(address=ROOT2),
+                (TLD, ZONE, 'NS'): dns_referral(ZONE, [NS1]),
+            },
+        )
+        self.assertEqual([dns.name.from_text(NS1)], found.nameservers)
+        self.assertEqual({}, found.glue)
+
+    def test_too_many_referrals(self):
+        with patch('octodns_dnssec_verify.lookup.MAX_REFERRALS', 1):
+            e, _, _, _ = self.run_with(
+                lambda: find_delegation(ZONE, 'authoritative'), to_tests()
+            )
+        self.assertEqual('gave up on unit.tests. NS after 1 referrals', str(e))
+
+    def test_idna(self):
+        # logged decoded, queried encoded
+        zone_name = 'xn--dj-kia8a.tests.'
+        _, servers, _, logs = self.run_with(
+            lambda: find_delegation(zone_name, 'authoritative'),
+            {
+                **to_tests(zone_name),
+                (TLD, zone_name, 'NS'): dns_referral(zone_name, ['ns.tests.']),
+            },
+        )
+        self.assertEqual({zone_name}, {a[2] for a in servers.asked})
+        for line in logs:
+            self.assertIn('zone=déjà.tests.', line)
+
+    def test_unknown_method(self):
+        for func in (
+            lambda: find_delegation(ZONE, 'nope'),
+            lambda: nameserver_addresses(ZONE, NAME, 'nope'),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                func()
+            self.assertEqual('Unknown lookup method: nope', str(ctx.exception))
+
+
+class TestResolverParentServers(LookupTestCase):
+    def test_parent_servers(self):
+        name = dns.name.from_text('a.b.tests.')
+        found, _, _, logs = self.run_with(
+            lambda: _resolver_parent_servers(name),
+            answers={
+                ('b.tests.', 'NS'): dns.resolver.NoAnswer(),
+                ('tests.', 'NS'): ['ns1.tests.', 'ns2.tests.', 'ns3.tests.'],
+                ('ns1.tests.', 'A'): ['10.1.0.1'],
+                ('ns1.tests.', 'AAAA'): ['fd00::1:1'],
+                ('ns2.tests.', 'A'): dns.resolver.NoNameservers(),
+            },
+        )
+        self.assertEqual((TESTS, ['10.1.0.1', 'fd00::1:1']), found)
+        self.assertEqual(
+            [
+                'lookup: couldn\'t look up the addresses of ns2.tests.: All '
+                'nameservers failed to answer the query.'
+            ],
+            logs,
+        )
+
+        # none of them have addresses
+        e, _, _, _ = self.run_with(
+            lambda: _resolver_parent_servers(name),
+            answers={('tests.', 'NS'): ['ns1.tests.']},
+        )
+        self.assertEqual(
+            'the system\'s resolver found no addresses for the nameservers of '
+            'the parent zone tests.',
+            str(e),
+        )
+
+    def test_fails(self):
+        # the resolver fails, that isn't the same as not finding NS records
+        e, servers, _, _ = self.run_with(
+            lambda: find_delegation(ZONE),
+            answers={('tests.', 'NS'): dns.exception.Timeout()},
+        )
+        self.assertIsInstance(e, dns.exception.Timeout)
+        self.assertEqual([], servers.asked)
+
+        # not even the root has any
+        e, _, _, _ = self.run_with(lambda: find_delegation(ZONE))
+        self.assertIsInstance(e, dns.name.NoParent)
+
+
+class TestNameserverAddresses(LookupTestCase):
+    ns_name = dns.name.from_text('ns.tests.')
+
+    def test_resolver(self):
+        for answers, expected in (
+            (
+                {
+                    ('ns.tests.', 'A'): ['10.1.0.1', '10.1.0.2'],
+                    ('ns.tests.', 'AAAA'): ['fd00::1:1'],
+                },
+                ['10.1.0.1', '10.1.0.2', 'fd00::1:1'],
+            ),
+            # no IPv6
+            (
+                {
+                    ('ns.tests.', 'A'): ['10.1.0.1'],
+                    ('ns.tests.', 'AAAA'): dns.resolver.NoAnswer(),
+                },
+                ['10.1.0.1'],
+            ),
+            # one lookup fails, what the other one found is used
+            (
+                {
+                    ('ns.tests.', 'A'): dns.exception.Timeout(),
+                    ('ns.tests.', 'AAAA'): ['fd00::1:1'],
+                },
+                ['fd00::1:1'],
+            ),
+            # it doesn't exist
+            ({}, []),
+        ):
+            found, servers, _, _ = self.run_with(
+                lambda: nameserver_addresses(ZONE, self.ns_name),
+                answers=answers,
+            )
+            self.assertEqual(expected, found)
+            self.assertEqual([], servers.asked)
+
+        # one says there are none and the other fails, there may be some
+        e, _, _, _ = self.run_with(
+            lambda: nameserver_addresses(ZONE, self.ns_name),
+            answers={('ns.tests.', 'A'): dns.exception.Timeout()},
+        )
+        self.assertIsInstance(e, dns.exception.Timeout)
+
+    def test_authoritative(self):
+        replies = {
+            **to_tests('ns.tests.', 'A'),
+            **to_tests('ns.tests.', 'AAAA'),
+            (TLD, 'ns.tests.', 'A'): {
+                'aa': True,
+                'answer': [rrset('ns.tests.', 'A', TLD)],
+            },
+            (TLD, 'ns.tests.', 'AAAA'): {'aa': True},
+        }
+        found, _, resolve_mock, logs = self.run_with(
+            lambda: nameserver_addresses(ZONE, self.ns_name, 'authoritative'),
+            replies,
+        )
+        self.assertEqual([TLD], found)
+        resolve_mock.assert_not_called()
+        # core's part of the lookup logs here too
+        self.assertEqual(
+            'lookup: zone=unit.tests., 10.0.0.1, for ., referred ns.tests. A '
+            'to tests.: ns.tests.',
+            logs[0],
+        )
+
+        # nothing answers
+        e, _, _, _ = self.run_with(
+            lambda: nameserver_addresses(ZONE, self.ns_name, 'authoritative')
+        )
+        self.assertEqual(
+            'no usable response from the servers for . to ns.tests. AAAA',
+            str(e),
+        )
+
+
+class TestCore(TestCase):
+    def test_too_old(self):
+        module = 'octodns_dnssec_verify.lookup'
+        # None makes importing it fail, patch.dict puts both back
+        with patch.dict(sys.modules, {'octodns.dnssec': None}):
+            del sys.modules[module]
+            with self.assertRaises(ImportError) as ctx:
+                import_module(module)
+        self.assertIn(
+            'octodns-dnssec-verify needs a newer version of octoDNS',
+            str(ctx.exception),
+        )

@@ -262,13 +262,15 @@ def _with_keys_of_others(facts):
              SOA record as checked with the latter's keys.
     :rtype: list[tuple[ServerFacts, ServerFacts, tuple[Signature, ...]]]
     '''
-    signed = [server for server in facts.servers if server.signed]
+    signed = [
+        (server, frozenset(server.keys))
+        for server in facts.servers
+        if server.signed
+    ]
     ret = []
-    for server in signed:
-        own = frozenset(server.keys)
+    for server, own in signed:
         checked = {}
-        for other in signed:
-            keys = frozenset(other.keys)
+        for other, keys in signed:
             if keys == own:
                 continue
             if keys not in checked:
@@ -281,13 +283,15 @@ def _keys_not_shared(pairs):
     # those where the SOA record isn't known to be fine with the other one's
     # keys, and why. When it's not with the server's own either that's only
     # told when there's a limit, which stays when the rest is put right.
+    fine = {}
     for server, other, signatures in pairs:
+        if id(server) not in fine:
+            fine[id(server)] = (
+                signed_by(server.soa_signatures, server.keys) == VALID
+            )
         if _limited(signatures):
             yield server, other, CHECK_LIMIT
-        elif (
-            signed_by(server.soa_signatures, server.keys) == VALID
-            and signed_by(signatures, other.keys) != VALID
-        ):
+        elif fine[id(server)] and signed_by(signatures, other.keys) != VALID:
             yield server, other, KEYS_NOT_SHARED
 
 
@@ -333,6 +337,7 @@ def _closest_ds(facts):
     :rtype: tuple[DsFacts or None, tuple[Blocker, ...]]
     '''
     pairs = _with_keys_of_others(facts)
+    not_shared = list(_keys_not_shared(pairs))
     by_algorithm = {}
     closest = best = None
     for not_signed, key in _ds_keys(facts):
@@ -343,14 +348,17 @@ def _closest_ds(facts):
         (ds,) = trial.ds
         if key.algorithm not in by_algorithm:
             by_algorithm[key.algorithm] = tuple(
-                _keys_blockers(trial, pairs, trial.ds)
+                _keys_blockers(trial, pairs, not_shared, trial.ds)
             )
         found = (*_blockers(trial), *by_algorithm[key.algorithm])
         if best is None or len(found) < len(best):
             closest, best = ds, found
     if best is None:
         # it's what's in the way whichever it is
-        best = (*_blockers(facts), *_keys_blockers(facts, pairs, ()))
+        best = (
+            *_blockers(facts),
+            *_keys_blockers(facts, pairs, not_shared, ()),
+        )
     return closest, best
 
 
@@ -536,25 +544,29 @@ def _suitable(trial):
     return [ds for ds in trial.ds if _candidate_problem(ds) is None]
 
 
-def _keys_blockers(trial, pairs, suitable):
+def _keys_blockers(trial, pairs, not_shared, suitable):
     # What's in the way when resolvers use the keys of one server for what
-    # another one answers. Of the DS records only their algorithms matter.
+    # another one answers. Of the DS records only their algorithms matter. With
+    # many servers there are a lot of pairs, so it's all by their ids, comparing
+    # servers compares everything that they answered.
     now = trial.now
-    not_shared = list(_keys_not_shared(pairs))
     for server, other, reason in not_shared:
         yield Blocker(reason, server=server, keys_from=other)
-    told = [(server, other) for server, other, _ in not_shared]
-    for server, other, signatures in pairs:
-        if (server, other) in told:
-            continue
-        for ds in suitable:
-            own = _soa_blocker(
+    told = {(id(server), id(other)) for server, other, _ in not_shared}
+    for ds in suitable:
+        own = {
+            id(server): _soa_blocker(
                 server.soa_signatures, ds, now, server.keys, KEYS_NOT_SHARED
             )
+            for server in trial.servers
+        }
+        for server, other, signatures in pairs:
+            if (id(server), id(other)) in told or own[id(server)] is not None:
+                continue
             reason = _soa_blocker(
                 signatures, ds, now, other.keys, KEYS_NOT_SHARED
             )
-            if own is None and reason is not None:
+            if reason is not None:
                 yield Blocker(reason, ds, server, other)
 
 
@@ -625,9 +637,11 @@ def first_ds(facts, candidates):
     if facts.ds:
         return None
     trial = validate(facts.observation, candidates, facts.now)
+    pairs = _with_keys_of_others(trial)
+    not_shared = list(_keys_not_shared(pairs))
     blockers = (
         *_blockers(trial),
-        *_keys_blockers(trial, _with_keys_of_others(trial), _suitable(trial)),
+        *_keys_blockers(trial, pairs, not_shared, _suitable(trial)),
     )
     if facts.ds is None:
         blockers = (Blocker(DS_UNKNOWN), *blockers)

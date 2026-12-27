@@ -320,7 +320,7 @@ class TestAll(ChecksTestCase):
 
     def test_problem_means_it_fails(self):
         # over what servers can do and DS sets, there's a problem exactly when
-        # validators that use any digest type fail a server that answered
+        # validators fail a server that answered
         a, b, z = make_key(), make_key(), make_key(flags=256)
         k5, z5 = make_key(5), make_key(5, flags=256)
         servers = [
@@ -354,7 +354,11 @@ class TestAll(ChecksTestCase):
         ):
             found, facts = self.run_checks(*pair, parent_ds=parent_ds)
             problem = {i for i, f in found.items() if f.status == PROBLEM}
-            self.assertEqual(facts.any_digest == FAILS, bool(problem), problem)
+            self.assertEqual(
+                FAILS in (facts.any_digest, facts.strongest_digest),
+                bool(problem),
+                problem,
+            )
             problems += bool(problem)
         self.assertGreater(problems, 100)
 
@@ -640,6 +644,25 @@ class TestParentDsKeys(ChecksTestCase):
             [SUPERSEDED_DIGEST_TYPE, WORKS, NO_MATCHING_KEY],
         )
 
+    def test_strongest_works_somewhere(self):
+        # each server needs another one, validators that only use the
+        # strongest digest type have none for the second server
+        a, b, zsk = make_key(), make_key(), make_key(flags=256)
+        first = signed_server((a, zsk), (a,), (zsk,))
+        second = signed_server((b, zsk), (b,), (zsk,), name=NS2)
+        parent_ds = (ds_for(ZONE, a, 4), ds_for(ZONE, b))
+        found, facts = self.run_checks(first, second, parent_ds=parent_ds)
+        self.assertEqual(VALIDATES, facts.any_digest)
+        check = found['parent-ds-keys']
+        self.assert_finding(
+            PROBLEM, SOME_DONT_WORK, check, [WORKS_ON_SOME, WORKS]
+        )
+        self.assertEqual(
+            [[(facts.servers[1], NO_MATCHING_KEY)], []],
+            [[(f.server, f.reason) for f in d.failing] for d in check.details],
+        )
+        self.assert_finding(PROBLEM, FAILS_STRONGEST, found['chain'])
+
     def test_works_somewhere(self):
         # mid rollover, each server needs another one and neither's wrong
         a, b, zsk = make_key(), make_key(), make_key(flags=256)
@@ -871,7 +894,7 @@ class TestChain(ChecksTestCase):
     def test_strongest(self):
         found, _ = self.run_checks(good(), parent_ds=(KSK_DS, WRONG_SHA384))
         self.assert_finding(
-            WARNING, FAILS_STRONGEST, found['chain'], [NO_MATCHING_KEY]
+            PROBLEM, FAILS_STRONGEST, found['chain'], [NO_MATCHING_KEY]
         )
         a, b, zsk = make_key(), make_key(), make_key(flags=256)
         found, _ = self.run_checks(
@@ -879,7 +902,7 @@ class TestChain(ChecksTestCase):
             parent_ds=(ds_for(ZONE, a), ds_for(ZONE, b, 4)),
         )
         self.assert_finding(
-            WARNING, FAILS_STRONGEST, found['chain'], [DNSKEY_SIGNATURE]
+            PROBLEM, FAILS_STRONGEST, found['chain'], [DNSKEY_SIGNATURE]
         )
         # the signature that there is does check out
         self.assert_finding(PASSED, VALID, found['dnskey-signature'])

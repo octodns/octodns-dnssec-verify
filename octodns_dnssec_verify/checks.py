@@ -93,14 +93,14 @@ ZONE_SIGNED = 'zone-signed'
 # Why something's in a finding's details, next to the reasons, problems and
 # results in validate and the statuses in observe.
 #: A DS record leads to a key that signs the DNSKEY records, on some server and
-#: on every one that answered with its keys, or that it has none, where no other
-#: DS record does.
+#: on every one that answered with its keys, or that it has none, where no DS
+#: record of the strongest digest type does.
 WORKS = 'works'
 #: The same, but the key doesn't have the SEP flag. The DS record is likely for
 #: a zone signing key.
 NO_SEP = 'no-sep'
 #: A DS record works on some server and isn't known to on another, which may
-#: have no keys at all, where no other DS record is either.
+#: have no keys at all, where none of the strongest digest type is either.
 WORKS_ON_SOME = 'works-on-some'
 #: A DS record has the key tag and algorithm of a served key, but its digest
 #: is of something else.
@@ -157,6 +157,8 @@ _DS_REASONS = (
 # The reasons that leave open whether a DS record works
 _UNDECIDED = {NOT_CHECKED, UNVERIFIABLE, UNKNOWN_DIGEST_TYPE}
 
+_WORKS = {WORKS, NO_SEP}
+
 _SEP_FLAG = 1
 
 
@@ -183,8 +185,9 @@ class DsDetail:
     #: tag, for :data:`KEY_MISMATCH` those with its digest, for others those
     #: that it matches.
     matches: tuple[DsMatch, ...] = ()
-    #: In ``parent-ds-keys``, the servers that neither this DS record nor
-    #: another one is known to work on, and what this one is there.
+    #: In ``parent-ds-keys``, the servers that this DS record isn't known to
+    #: work on and none of the strongest digest type is either, with what this
+    #: one is there. Validators may use just those.
     failing: tuple[ServerDetail, ...] = ()
 
 
@@ -382,7 +385,7 @@ def _ds_on(name, ds, server):
 
 def _ds_detail(ds, found, unserved):
     # found has what it is on each server, unserved the servers that no DS
-    # record is known to work on
+    # record of the strongest digest type is known to work on
     if ds.problem is not None:
         return DsDetail(ds, ds.problem, ds.matches)
     by_reason = {}
@@ -393,7 +396,7 @@ def _ds_detail(ds, found, unserved):
     failing = tuple(
         ServerDetail(server, reason)
         for server, reason, _ in found
-        if server in unserved
+        if server in unserved and reason not in _WORKS
     )
     works = by_reason.get(WORKS, []) + by_reason.get(NO_SEP, [])
     if works and failing:
@@ -413,7 +416,8 @@ def check_parent_ds_keys(facts):
     - :data:`NO_SEP`, none is known not to, some do for a key without the SEP
       flag, whether or not they're known to everywhere
     - :data:`SOME_DONT_WORK`, a problem when that leaves a server without any
-      that does or may, also when none of the others is known to work
+      of the strongest digest type that does or may, some validators only use
+      those. Also when none of the others is known to work.
     - :data:`NONE_WORK`
     - :data:`NONE_USABLE` when validators use none of them
     - :data:`CANT_TELL` when none is known to work and there's no server that
@@ -450,10 +454,13 @@ def check_parent_ds_keys(facts):
     unserved = []
     fails = False
     for server, *per_ds in zip(servers, *found):
-        reasons = {reason for _, reason, _ in per_ds}
-        if not reasons & {WORKS, NO_SEP}:
+        reasons = {
+            reason for ds, (_, reason, _) in zip(usable, per_ds) if ds.strongest
+        }
+        if not reasons & _WORKS:
             unserved.append(server)
-            # validators fail it, unless it didn't answer enough to tell
+            # those that only use these fail it, unless it didn't answer enough
+            # to tell
             fails |= server.signed is not None and not reasons & _UNDECIDED
     by_ds = iter(found)
     details = tuple(
@@ -657,7 +664,7 @@ def check_chain(facts):
     :data:`~octodns_dnssec_verify.validate.VALIDATES`,
     :data:`~octodns_dnssec_verify.validate.FAILS`,
     :data:`FAILS_STRONGEST` when only validators that use the strongest digest
-    type are known to fail it, :data:`NONE_USABLE` when they use none of the DS
+    type are known to fail it, a problem as well as there are such ones, :data:`NONE_USABLE` when they use none of the DS
     records, with those, :data:`CANT_TELL`, also when only validators that use
     any digest type are known to validate it, or :data:`NOT_DELEGATED`. The
     details have the servers that aren't known to validate for both kinds,
@@ -689,7 +696,7 @@ def check_chain(facts):
     if facts.any_digest == FAILS:
         status, code = PROBLEM, FAILS
     elif facts.strongest_digest == FAILS:
-        status, code = WARNING, FAILS_STRONGEST
+        status, code = PROBLEM, FAILS_STRONGEST
     elif UNKNOWN in (facts.any_digest, facts.strongest_digest):
         status, code = SKIPPED, CANT_TELL
     else:

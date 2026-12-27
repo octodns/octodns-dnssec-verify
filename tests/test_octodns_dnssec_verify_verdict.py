@@ -132,13 +132,16 @@ def too_many(rrsig, start):
     )
 
 
-def signed_often(soa, key):
-    # with as many more signatures by a key as are checked, all of them good
+def signed_often(soa, key, more=0):
+    # with as many more signatures by a key as are checked, and then some, all
+    # of them good
     more = [
         sign(soa.rrset, key, INCEPTION, EXPIRATION - i)
-        for i in range(MAX_SIGNATURES)
+        for i in range(MAX_SIGNATURES + more)
     ]
-    return server(soa_rrsigs=(*(r.to_text() for r in soa.rrsig), *more)).soa
+    return server(
+        soa_rrsigs=(*(r.to_text() for r in soa.rrsig or ()), *more)
+    ).soa
 
 
 def look_up(*servers, parent_ds=(KSK_DS,), now=NOW, candidates=None, **kwargs):
@@ -308,6 +311,29 @@ class TestVerdict(TestCase):
             ],
         )
 
+    def test_cached_limit_not_signed(self):
+        # the same without the signature by the key that it serves, that's
+        # another thing in the way
+        ksk, z2 = make_key(), make_key(flags=256)
+        first = signed_server((ksk,), (ksk,), ())
+        soa = server(soa_rrsigs=()).soa
+        first = replace(first, soa=signed_often(soa, z2, 1))
+        second = signed_server((ksk, z2), (ksk,), (ksk,), name=NS2)
+        found = look_up(
+            first, second, parent_ds=(), candidates=(ds_for(ZONE, ksk),)
+        )
+        self.assertEqual(
+            (PENDING, {CHECK_LIMIT, 'soa-signature', 'signature-validity'}),
+            (found.verdict.status, {*found.verdict.reasons}),
+        )
+        self.assertEqual(
+            [(ALGORITHM_NOT_SIGNED, None), (CHECK_LIMIT, NS2)],
+            [
+                (b.reason, b.keys_from and b.keys_from.observation.name)
+                for b in found.first_ds.blockers
+            ],
+        )
+
     def test_key_sets_once(self):
         # a server's signatures are only checked once with the same keys
         ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
@@ -445,7 +471,10 @@ class TestVerdict(TestCase):
         with no_cryptography():
             found = look_up()
         self.assert_verdict(
-            UNVERIFIED, (SIGNATURE_UNVERIFIABLE,), checks, found
+            UNVERIFIED,
+            (SIGNATURE_UNVERIFIABLE,),
+            {*checks, 'dnskey-signature', 'soa-signature'},
+            found,
         )
 
     def test_insecure(self):
@@ -553,11 +582,82 @@ class TestVerdict(TestCase):
         self.assertEqual(
             [EXPIRES_SOON], [b.reason for b in found.first_ds.blockers]
         )
+        # with the keys of the second server the first one's SOA record only has
+        # a signature that expires soon, each has a long one by its own
+        a, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        found = look_up(
+            *self.cached_expiry(a, z1, z2),
+            parent_ds=(),
+            candidates=(ds_for(ZONE, a),),
+        )
+        self.assert_verdict(
+            PENDING,
+            ('signature-validity',),
+            {'parent-ds', 'signature-validity'},
+            found,
+        )
+        self.assertEqual(
+            [(EXPIRES_SOON, NS1, NS2)],
+            [
+                (
+                    b.reason,
+                    b.server.observation.name,
+                    b.keys_from.observation.name,
+                )
+                for b in found.first_ds.blockers
+            ],
+        )
         # it's only signed with an algorithm that a DS isn't to be made for
         ksk, zsk = make_key(5), make_key(5, flags=256)
         found = look_up(signed_server((ksk, zsk), (ksk,), (zsk,)), parent_ds=())
         self.assertEqual(PENDING, found.verdict.status)
         self.assertIn('signature-algorithm', found.verdict.reasons)
+
+    def cached_expiry(self, ksk, z1, z2):
+        first = signed_server((ksk, z1), (ksk,), (z1,))
+        soon = sign(first.soa.rrset, z2, INCEPTION, NOW + DAY)
+        first = replace(
+            first,
+            soa=server(soa_rrsigs=(first.soa.rrsig[0].to_text(), soon)).soa,
+        )
+        return first, signed_server((ksk, z2), (ksk,), (ksk,), name=NS2)
+
+    def test_pending_unverifiable(self):
+        # only the signature by the DS record's algorithm can't be checked
+        k13, z13 = make_key(), make_key(flags=256)
+        z8 = make_key(8, flags=256)
+        observed = signed_server((k13, z13, z8), (k13,), (z13, z8))
+        validate_rrsig = dns.dnssec.validate_rrsig
+
+        def check(rrset_, rrsig, keys, now):
+            if rrsig.key_tag == dns.dnssec.key_id(z13[1]):
+                raise dns.dnssec.UnsupportedAlgorithm()
+            validate_rrsig(rrset_, rrsig, keys, now=now)
+
+        with patch('dns.dnssec.validate_rrsig', check):
+            found = look_up(observed, parent_ds=())
+        self.assert_verdict(
+            PENDING,
+            (SIGNATURE_UNVERIFIABLE,),
+            {'parent-ds', 'dnskey-signature', 'soa-signature'},
+            found,
+        )
+
+    def test_pending_many_keys(self):
+        # Each server's DNSKEY records are signed by as many keys as are
+        # checked. The only one that signs on both isn't left out.
+        shared, z = make_key(), make_key(flags=256)
+        servers = []
+        for name in (NS1, NS2):
+            own = [make_key() for _ in range(MAX_SIGNATURES - 1)]
+            servers.append(
+                signed_server(
+                    (shared, z, *own), (shared, *own), (z,), name=name
+                )
+            )
+        with patch('octodns_dnssec_verify.verdict.MAX_KEYS', 1):
+            found = look_up(*servers, parent_ds=())
+        self.assert_verdict(PENDING, (), {'parent-ds'}, found)
 
     def test_identifiers(self):
         # there's no text for users, every status and reason is an identifier
@@ -859,7 +959,7 @@ class TestFirstDs(TestCase):
             [b.reason for b in found.first_ds.blockers],
         )
         self.assertEqual(
-            (PENDING, ('signature-validity',)),
+            (PENDING, (SIGNATURE_UNVERIFIABLE, 'signature-validity')),
             (found.verdict.status, found.verdict.reasons),
         )
 
@@ -932,6 +1032,7 @@ class TestAgainstOracle(TestCase):
                 # serves that one without using it
                 'split': ((a, z2), (a,), (z2,)),
                 'spare': ((a, z, z2), (a,), (z,)),
+                'split-by-a': ((a, z2), (a,), (a,)),
                 # both have the same keys and no algorithm in common
                 'soa-by-13': ((a, z, k8, z8), (a, k8), (z,)),
                 'soa-by-8': ((a, z, k8, z8), (a, k8), (z8,)),
@@ -970,6 +1071,12 @@ class TestAgainstOracle(TestCase):
         start = text.split()[8][:8]
         ret['many'] = replace(
             ret['a'], soa=server(soa_rrsigs=too_many(text, start)).soa
+        )
+        # not for long when it's with the keys of split or split-by-a
+        soa = ret['a'].soa
+        soon = sign(soa.rrset, z2, INCEPTION, NOW + DAY)
+        ret['soon-by-z2'] = replace(
+            ret['a'], soa=server(soa_rrsigs=(soa.rrsig[0].to_text(), soon)).soa
         )
         # too many when it's with the keys of spare or split
         ret['many-by-z2'] = replace(
@@ -1094,6 +1201,14 @@ class TestAgainstOracle(TestCase):
 
         servers = self.servers()
         ds_sets = self.ds_sets()
+        # one for each key that there is
+        own_ds = [
+            ds_for(ZONE, getattr(self, name))
+            for name in (
+                *('a', 'b', 'z', 'z2', 'k5', 'z5', 'k8', 'z8'),
+                *('long', 'revoked', 'no_zone_key'),
+            )
+        ]
         counts = dict.fromkeys(
             (
                 SECURE,
@@ -1103,6 +1218,7 @@ class TestAgainstOracle(TestCase):
                 PENDING,
                 INSECURE,
                 'go',
+                'by-one',
                 KEYS_NOT_SHARED,
                 SHARED_DELEGATION,
             ),
@@ -1139,8 +1255,12 @@ class TestAgainstOracle(TestCase):
                         for ds in ds_sets
                     ]
                 )
+                verdict = found.verdict
+                goes = verdict.status == PENDING and any(
+                    verdict_module.first_ds(found.facts, (ds,)).go
+                    for ds in own_ds
+                )
             case = names, can_check_b, missing, shared, parent_ds
-            verdict = found.verdict
             counts[verdict.status] += 1
             for reason in {UNUSABLE_DS, KEYS_NOT_SHARED, SHARED_DELEGATION} & {
                 *verdict.reasons
@@ -1200,7 +1320,7 @@ class TestAgainstOracle(TestCase):
                     self.assertEqual(
                         (PENDING, ()), (verdict.status, verdict.reasons), case
                     )
-                elif exact and works and 'soon' not in names:
+                elif exact and works and not {'soon', 'soon-by-z2'} & {*names}:
                     # the model's resolvers support every algorithm, for ones
                     # that don't the DS record's has to sign everything
                     expected = {SHA1_DIGEST}
@@ -1209,9 +1329,11 @@ class TestAgainstOracle(TestCase):
                     reasons = {b.reason for b in first.blockers}
                     self.assertTrue(reasons, (case, candidates))
                     self.assertLessEqual(reasons, expected, (case, candidates))
-            # without anything in the way there's one that works
-            if exact and (verdict.status, verdict.reasons) == (PENDING, ()):
-                self.assertTrue(any(first.go for _, first in tries), case)
+            # without anything in the way there's a DS record that can be
+            # published, and the other way around
+            if verdict.status == PENDING:
+                self.assertEqual(goes, not verdict.reasons, case)
+                counts['by-one'] += goes
         # there's something of everything
         for what, count in counts.items():
             self.assertGreater(count, 10, what)

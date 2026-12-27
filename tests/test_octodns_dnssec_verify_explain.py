@@ -859,6 +859,12 @@ class TestVocabulary(TestCase):
         self.assertEqual(len(texts.EACH), len(texts.ON))
         for words in texts.EITHER.values():
             self.assertEqual(2, len(words))
+        # what resolvers might do is no more than a guess
+        for template in self.templates():
+            self.assertNotRegex(
+                template,
+                r'(?i)\b(may|might|could|can) (still )?(accept|take)\b',
+            )
         # there's one word for these
         for template in (*self.templates(), *map(str, texts.GLOSSARY.values())):
             self.assertNotRegex(
@@ -1126,7 +1132,7 @@ class TestClaims(TestCase):
                 and not s.observation.dnskey.rrset
                 for s in unsigned_
             ),
-            'that support that type may accept': any(fails)
+            'doesn\'t cover resolvers that support that type': any(fails)
             and validate.UNKNOWN_DIGEST_TYPE in problems,
             'ask your dns provider whether it can': facts.ds == (),
             'use one with sha-256': facts.ds is not None,
@@ -1745,22 +1751,55 @@ class TestExplain(TestCase):
             self.assertEqual(meaning, found.meaning)
 
     def test_other_digest_type(self):
-        # resolvers that support that one may take it
-        may = 'Resolvers that support that type may accept the zone.'
-        for servers, parent_ds, says in (
-            ((ns1(),), (OTHER_DS, GOST_DS), True),
-            ((ns1(), unsigned(name=NS2)), (OTHER_DS, GOST_DS), True),
-            ((ns1(),), (OTHER_DS,), False),
+        # what resolvers that support that one do isn't known, nor said
+        says = (
+            'The parent zone also has a DS record with a digest type that '
+            'can\'t be checked on this computer, so this doesn\'t cover '
+            'resolvers that support that type.'
+        )
+        both = (ns1(), ns2())
+        other = GOST_DS.replace('64661', '55555')
+        late = {'now': EXPIRATION + DAY}
+        for servers, parent_ds, more, expected in (
+            ((ns1(),), (OTHER_DS, GOST_DS), {}, True),
+            ((ns1(), unsigned(name=NS2)), (OTHER_DS, GOST_DS), {}, True),
+            ((ns1(),), (OTHER_DS,), {}, False),
             # it makes no difference to that one
-            ((unsigned(),), (KSK_DS, GOST_DS), False),
+            ((unsigned(),), (KSK_DS, GOST_DS), {}, False),
+            # nor to these, but it isn't said that it does
+            (both, (KSK_DS, GOST_DS), late, True),
+            (both, (OTHER_DS, other), {}, True),
         ):
-            found = look_up(*servers, parent_ds=parent_ds)
+            found = look_up(*servers, parent_ds=parent_ds, **more)
             self.assertEqual('broken', found.verdict.status)
+            explained = explain(found)
             for text in (
-                explain(found).verdict.summary,
+                explained.verdict.summary,
                 finding(found, 'chain').meaning,
             ):
-                self.assertEqual(says, may in text, text)
+                self.assertEqual(expected, says in text, text)
+            for part in explained.findings:
+                if part.check not in ('chain', 'dnskey-signature'):
+                    self.assertNotIn(says, part.meaning)
+
+    def test_only_at_parent(self):
+        # one of the addresses didn't return any
+        only = answer('NS', (NS1.to_text(),), ())
+        for second, expected in (
+            (ns2(ns=only), 'on any nameserver.'),
+            (
+                ns1(address=ADDR2, ns=None, status='no-answer'),
+                'at any address that returned NS records.',
+            ),
+        ):
+            (line,) = finding(
+                look_up(ns1(ns=only), second), 'delegation'
+            ).details
+            self.assertEqual(
+                'Nameserver ns2.signed.tests. is in the delegation, but not in '
+                f'the zone\'s own NS records {expected}',
+                line,
+            )
 
     def test_listed(self):
         # not when others are listed too

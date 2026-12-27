@@ -195,7 +195,7 @@ In scripts, go by `status`, `reasons`, `check`, `code`, and `go`. The texts can 
 | `dnskey-consistent` | Whether all nameservers serve the same keys. | `different`, `same` |
 | `dnskey-unusable` | Keys that are malformed. | `unusable-keys` |
 
-The `reasons` of `first_ds` are empty when `go` is `true`. Otherwise, they're any of the following:
+The `reasons` of `first_ds` are empty when `go` is `true`. Otherwise, they're any of the following. When there's no DS record to check, they include what's in the way of the one that's closest to working:
 
 | `reasons` | What's in the way |
 |---|---|
@@ -221,8 +221,11 @@ The `reasons` of `first_ds` are empty when `go` is `true`. Otherwise, they're an
 | `several-signers` | More than one DNS provider can sign the zone. |
 | `sha1-digest` | The DS record has a SHA-1 digest. |
 | `shared-delegation` | Nameservers of the parent zone serve the zone too, so the delegation can't be seen. |
+| `signature-algorithm` | Some records are only signed with an algorithm that up-to-date resolvers don't use. |
 | `signature-unverifiable` | A signature can't be checked on this computer. |
+| `signature-validity` | Not every signature that a DS record would depend on is known to be valid now and for a while. |
 | `signing-unknown` | Your DNS provider doesn't tell whether it signs the zone. |
+| `soa-signature` | The zone's SOA record isn't known to be signed correctly on every nameserver. |
 | `unknown-digest-type` | The DS record's digest type can't be checked on this computer. |
 | `unsigned` | A nameserver doesn't serve the zone signed. |
 | `unsupported-algorithm` | Resolvers aren't expected to support the key's algorithm. |

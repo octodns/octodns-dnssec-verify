@@ -2,7 +2,7 @@ signed.tests. Broken
   Validating resolvers reject the zone's answers from every nameserver that answered enough to tell, so the zone doesn't work there for people who use those resolvers.
 
 [Problem] The chain of trust from the parent zone to the zone is broken on at least one nameserver.
-  Validating resolvers treat the zone as bogus when they ask a nameserver where that's so.
+  Validating resolvers treat the zone as bogus when they ask one of the nameservers listed here where that's so.
   - Nameserver ns1.signed.tests. (10.3.0.1): no usable key matches a DS record that resolvers use.
   - Nameserver ns2.signed.tests. (10.3.0.2): there aren't enough answers to tell.
 

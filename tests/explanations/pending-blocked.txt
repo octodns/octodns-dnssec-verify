@@ -42,7 +42,7 @@ NS records: The records that name a zone's nameservers. The parent zone has some
 Delegation: The NS records in the parent zone that say which nameservers serve your zone. You usually set them through your registrar.
 SOA record: A record that every zone has. It's checked in place of all of the zone's records: if its signature works, the others most likely do too.
 Key tag: A number that's computed from a key and used to refer to it.
-Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.
 Digest: A fingerprint of a key. A DS record holds the digest of the key that it's for, and its digest type says how it's computed.
+Validating resolvers: DNS resolvers that check DNSSEC signatures. Many internet providers and public DNS services run them. What's said of them here is for up-to-date ones, which don't use algorithms with SHA-1.
 
 Zones: 1 not protected yet.

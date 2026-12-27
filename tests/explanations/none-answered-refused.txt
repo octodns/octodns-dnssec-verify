@@ -6,7 +6,7 @@ signed.tests. Not verified
 
 [Not known] None of the nameservers that were asked answered for the zone.
   At least one can be reached, but says that it doesn't serve the zone or can't. There can be others that do serve it.
-  - Nameserver ns2.signed.tests.: not every address may have been checked (timed out).
+  - Nameserver ns2.signed.tests.: none of its addresses could be found (timed out), so it wasn't asked.
   - Nameserver ns1.signed.tests. (10.3.0.1): didn't answer for the zone (it answered with REFUSED).
 
 [Not known] It isn't known whether the chain of trust from the parent zone to the zone works for all resolvers.

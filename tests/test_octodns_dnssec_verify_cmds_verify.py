@@ -29,10 +29,12 @@ if find_spec('octodns.dnssec') is None:
     raise SkipTest('needs a version of octoDNS with octodns.dnssec')
 
 
+import test_octodns_dnssec_verify_explain as explain_tests
 from observations import DAY, INCEPTION, NOW, answer, signed_server
 
 from octodns.yaml import safe_load
 
+from octodns_dnssec_verify import explain as explain_module
 from octodns_dnssec_verify import texts
 from octodns_dnssec_verify.cmds.verify import _parent_ds, main
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
@@ -297,6 +299,53 @@ class TestOutput(CommandTestCase):
                     if line.strip() != '...':
                         self.assertIn(line, known)
 
+    def test_all_texts(self):
+        # the ones that only the command has, the others are in the tests of
+        # what explains a zone
+        def run(*args, **changes):
+            with self.config(changes) as config:
+                _, out, err = self.run_main(*args, config=config)
+            marked.see(out + err)
+
+        zone = {'targets': ['signer'], 'dnssec': {'enabled': True}}
+        lists = {
+            'signer': {
+                'class': 'signers.DnssecProvider',
+                'keys': {'invalid.example.': [{'ds': ['1 13 3 ab']}]},
+            },
+            'plain': {'class': 'signers.PlainProvider'},
+            'names': {'class': 'signers.ListProvider', 'zones': ['', '*.a.']},
+        }
+        with explain_tests.marked_texts() as marked:
+            run()
+            self.zones['example.com.'] = seen('example.com.', servers=()), []
+            self.zones['example.net.'] = seen('example.net.'), ['1 13']
+            run()
+            run(zones={})
+            run(
+                providers=lists,
+                zones={
+                    '': {**zone, 'sources': ['plain']},
+                    '*': {**zone, 'sources': ['names']},
+                    'invalid.example.': {**zone, 'sources': ['plain']},
+                },
+            )
+            run(
+                providers=lists,
+                zones={
+                    '*.fails.': {**zone, 'sources': ['plain']},
+                    '*': {**zone, 'sources': ['names']},
+                    'alias.example.': {'alias': 'nope.example.'},
+                },
+            )
+            run(providers=lists, zones={'*': {**zone, 'sources': ['names']}})
+            run(
+                'nope.example.',
+                providers=lists,
+                zones={'*.fails.': {**zone, 'sources': ['plain']}},
+            )
+        self.assertEqual(set(), explain_tests.OF_COMMAND & marked.unseen)
+
     def test_readme_codes(self):
         # it has all codes that scripts can go by
         readme = (HERE.parent / 'README.md').read_text()
@@ -320,8 +369,14 @@ class TestOutput(CommandTestCase):
         # and what's in the way of a first DS record
         _, table = readme.split("| `reasons` | What's in the way |\n")
         reasons = findall(r'(?m)^\| `(.*?)` \|', table.split('\n\n')[0])
+        # without a DS record there's what the closest one would need
+        needs = {
+            reason
+            for reason in explain_tests.pending_reasons()
+            if reason not in explain_module._OF_ZONE
+        }
         self.assertEqual(
-            sorted({*texts.BLOCKERS, *texts.PROVIDER_BLOCKERS}), reasons
+            sorted({*texts.BLOCKERS, *texts.PROVIDER_BLOCKERS, *needs}), reasons
         )
         # and all statuses
         _, table = readme.split('| Status | JSON | Meaning |\n')

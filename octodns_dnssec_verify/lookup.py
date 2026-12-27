@@ -129,8 +129,10 @@ class _DelegationLookup(_IterativeLookup):
         without a sign of the zones it skipped. So rather than following
         referrals for ``name`` itself, each of its ancestors below the
         starting zone is asked about, from the top, at the servers of the
-        closest zone found so far. That's one query for each, and one for
-        ``name``, when the first server asked answers.
+        closest zone found so far. When a server answers that it serves an
+        ancestor as well, only that server is known to, so it's the only one
+        asked from there on, up to twice, until there's a referral. That's one
+        query for each name when the first server asked answers.
 
         :param name: The zone's name, not the root's.
         :type name: dns.name.Name
@@ -167,7 +169,10 @@ class _DelegationLookup(_IterativeLookup):
                 servers = self._addresses(ns_names, zone, response, 0)
                 zone = ancestor
             elif _answer(response, ancestor, dns.rdatatype.NS):
-                # the same servers serve it
+                # The server that answered serves it too. The others may not,
+                # so they aren't asked about names in it, this one is asked
+                # again when it doesn't answer.
+                servers = iter([next(servers)] * 2)
                 zone = ancestor
             # Otherwise it isn't a zone. That goes for NXDOMAIN too, without
             # concluding that there's nothing below it: some servers wrongly
@@ -218,12 +223,15 @@ class _DelegationLookup(_IterativeLookup):
         ``name`` itself or answers with authority. A referral to anywhere else
         isn't usable, it would skip names that haven't been found to be zones.
 
-        :param servers: An iterator of the zone's servers' addresses.
+        :param servers: An iterator of the addresses of servers known to
+                        serve ``zone``, one is asked again when it's repeated.
 
-        :return: An iterator of the zone's servers' addresses, starting with
-                 the one that answered, its response and, when that's the
+        :return: An iterator of the address of the server that answered and
+                 those not asked yet, its response and, when that's the
                  referral to ``name``, its nameserver names, None when it's an
-                 authoritative response.
+                 authoritative response. All of them serve ``zone``, only the
+                 first is known to serve ``name`` when it answered with NS
+                 records for it.
         '''
         query = dns.message.make_query(
             name, dns.rdatatype.NS, use_edns=0, payload=EDNS_PAYLOAD

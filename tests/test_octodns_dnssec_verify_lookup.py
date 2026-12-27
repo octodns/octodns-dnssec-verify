@@ -19,6 +19,8 @@ if find_spec('octodns.dnssec') is None:
     # script/coverage still fails without it, nothing here can go unnoticed
     raise SkipTest('needs a version of octoDNS with octodns.dnssec')
 
+from octodns.dnssec import DsLookupError
+
 from octodns_dnssec_verify.lookup import (
     Addresses,
     Delegation,
@@ -673,6 +675,100 @@ class TestActualParent(LookupTestCase):
         self.assertEqual(
             [TLD, tld2, tld2],
             [address for _, address, _, _ in servers.asked][1:],
+        )
+
+    def test_partial_servers(self):
+        # both servers serve tests., the first one dev.tests. too, the second
+        # one a.dev.tests. instead
+        name = 'a.dev.tests.'
+        second = 'fd00::1:2'
+        replies = {
+            (ROOT, 'tests.', 'NS'): dns_referral(
+                'tests.', ['ns.tests.'], {'ns.tests.': [TLD, second]}
+            ),
+            (TLD, 'dev.tests.', 'NS'): {
+                'aa': True,
+                'answer': [rrset('dev.tests.', 'NS', 'ns.tests.')],
+            },
+            (second, name, 'NS'): {
+                'aa': True,
+                'answer': [rrset(name, 'NS', 'ns.a.dev.tests.')],
+            },
+        }
+        answers = {**RESOLVE, ('ns.tests.', 'AAAA'): [second]}
+        # the second server isn't known to serve dev.tests., it's never asked
+        expected = [
+            (TLD, 'dev.tests.', 'NS'),
+            (TLD, name, 'NS'),
+            (TLD, name, 'NS'),
+        ]
+        for method in ('authoritative', 'resolver'):
+            # the first server never answers about the zone
+            e, servers, _, _ = self.run_with(
+                lambda: find_delegation(name, method), replies, answers
+            )
+            self.assertIsInstance(e, DsLookupError)
+            self.assertNotIsInstance(e, NotDelegatedError)
+            self.assertEqual(
+                'no usable response from the servers for dev.tests. to '
+                'a.dev.tests. NS',
+                str(e),
+            )
+            self.assertEqual(expected, [a[1:] for a in servers.asked][-3:])
+            self.assertNotIn(second, [a[1] for a in servers.asked])
+
+            # it does the second time
+            for rcode, exists in (
+                (dns.rcode.NOERROR, True),
+                (dns.rcode.NXDOMAIN, False),
+            ):
+                e, servers, _, _ = self.run_with(
+                    lambda: find_delegation(name, method),
+                    {
+                        **replies,
+                        (TLD, name, 'NS'): [None, {'aa': True, 'rcode': rcode}],
+                    },
+                    answers,
+                )
+                self.assertIsInstance(e, NotDelegatedError)
+                self.assertEqual(dns.name.from_text('dev.tests.'), e.parent)
+                self.assertEqual(exists, e.exists)
+                self.assertEqual(expected, [a[1:] for a in servers.asked][-3:])
+                self.assertNotIn(second, [a[1] for a in servers.asked])
+
+    def test_referral_glue(self):
+        # the nameserver is in the zone that refers to it, not in the one
+        # it's for, its glue is used rather than looking up its address
+        name = 'a.dev.tests.'
+        dev = '10.5.0.1'
+        found, servers, _, _ = self.run_with(
+            lambda: find_delegation(name, 'authoritative'),
+            {
+                **to_tests(),
+                (TLD, 'dev.tests.', 'NS'): dns_referral(
+                    'dev.tests.',
+                    ['ns.other.tests.'],
+                    {'ns.other.tests.': [dev]},
+                ),
+                (dev, name, 'NS'): dns_referral(name, [NS1]),
+            },
+        )
+        self.assertEqual(
+            Delegation(
+                dns.name.from_text('dev.tests.'),
+                [dns.name.from_text(NS1)],
+                {},
+                False,
+            ),
+            found,
+        )
+        self.assertEqual(
+            [
+                (ROOT, 'tests.', 'NS'),
+                (TLD, 'dev.tests.', 'NS'),
+                (dev, name, 'NS'),
+            ],
+            [asked[1:] for asked in servers.asked],
         )
 
     def test_query_limit(self):

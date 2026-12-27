@@ -83,7 +83,8 @@ class FakeAuthoritativeServers(object):
     NOERROR), ``aa`` (default False), ``tc`` (default False, True only
     truncates the UDP response, TCP gets it all), ``tcp_error`` (an
     exception the TCP retry raises), ``answer``, ``authority`` and
-    ``additional``, lists of rrsets. A query without a reply times out.
+    ``additional``, lists of rrsets. A list has the replies to the same query
+    in turn. A query without a reply, or with None, times out.
     Each query is recorded in ``asked`` as ``(protocol, address, qname,
     rdtype)``, the messages themselves in ``queries`` and their timeouts in
     ``timeouts``. ``on_ask``, when given, is called with each one's timeout,
@@ -92,7 +93,12 @@ class FakeAuthoritativeServers(object):
 
     def __init__(self, replies, on_ask=None):
         self.replies = {
-            (address, qname.lower(), rdtype): reply
+            (address, qname.lower(), rdtype): (
+                # a copy, they're removed as they're used
+                list(reply)
+                if isinstance(reply, list)
+                else reply
+            )
             for (address, qname, rdtype), reply in replies.items()
         }
         self.asked = []
@@ -110,6 +116,8 @@ class FakeAuthoritativeServers(object):
         if self.on_ask:
             self.on_ask(timeout)
         reply = self.replies.get((where, qname, rdtype))
+        if isinstance(reply, list):
+            reply = reply.pop(0) if reply else None
         if reply is None:
             raise dns.exception.Timeout(timeout=3)
         if isinstance(reply, BaseException):

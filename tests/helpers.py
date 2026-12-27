@@ -82,7 +82,8 @@ class FakeAuthoritativeServers(object):
     to raise, or a dict of the response's parts, any of ``rcode`` (default
     NOERROR), ``aa`` (default False), ``tc`` (default False, True only
     truncates the UDP response, TCP gets it all), ``tcp_error`` (an
-    exception the TCP retry raises), ``answer``, ``authority`` and
+    exception the TCP retry raises), ``tcp_tc`` (the TCP response has the
+    truncated flag too), ``answer``, ``authority`` and
     ``additional``, lists of rrsets. A list has the replies to the same query
     in turn. A query without a reply, or with None, times out.
     Each query is recorded in ``asked`` as ``(protocol, address, qname,
@@ -127,6 +128,8 @@ class FakeAuthoritativeServers(object):
         if protocol == 'tcp' and reply.get('tcp_error'):
             raise reply['tcp_error']
         response = dns.message.make_response(query)
+        if protocol == 'tcp' and reply.get('tcp_tc'):
+            response.flags |= dns.flags.TC
         response.set_rcode(reply.get('rcode', dns.rcode.NOERROR))
         if reply.get('aa'):
             response.flags |= dns.flags.AA

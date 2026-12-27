@@ -38,6 +38,11 @@ log = getLogger('DnssecVerify')
 # meant to only happen to zones that are in trouble.
 ZONE_BUDGET = 60
 
+# How many nameservers to ask for one zone, counting those of its delegation,
+# which always are. Each one's NS records can name more, without end when they're made up as
+# they're asked for. The root and the largest TLDs have 13.
+MAX_NAMESERVERS = 32
+
 # What came of asking a nameserver at one of its addresses.
 #: It answered every query with authority.
 OK = 'ok'
@@ -45,7 +50,8 @@ OK = 'ok'
 UNREACHABLE = 'unreachable'
 #: It didn't answer, or not with something usable.
 NO_ANSWER = 'no-answer'
-#: It answered, but not with authority for the zone.
+#: It answered, but not with authority for the zone, maybe with authority for
+#: one above it.
 LAME = 'lame'
 #: The zone's time ran out first, this says nothing about the nameserver.
 UNCHECKED = 'unchecked'
@@ -144,6 +150,9 @@ class ServerObservation:
     soa: Answer | None = None
     dnskey: Answer | None = None
     ns: Answer | None = None
+    #: The zone it serves instead, one above this one, when that's why it's
+    #: :data:`LAME`.
+    ancestor: dns.name.Name | None = None
     #: Why the status isn't :data:`OK`. May quote DNS answers, escape it
     #: before showing it.
     error: str | None = None
@@ -167,7 +176,8 @@ class ZoneObservation:
     #: One for each address of each nameserver.
     servers: tuple[ServerObservation, ...] = ()
     #: Why a nameserver may have addresses that were never asked: looking up
-    #: some or all of them failed, or it has none. Those that are known, from
+    #: some or all of them failed, it has none, or it wasn't asked at all for
+    #: :data:`MAX_NAMESERVERS`. Those that are known, from
     #: the lookup or the parent's glue, are in :attr:`servers` all the same.
     #: May quote DNS answers, escape it before showing it.
     nameserver_errors: Mapping[dns.name.Name, str] = field(
@@ -236,6 +246,11 @@ def _ask(name, rdtype, address, budget):
                 'its UDP answer was truncated and retrying over TCP failed: '
                 f'{e}'
             ) from e
+        if response.flags & dns.flags.TC:
+            # what's missing from it can't be told from what there isn't
+            raise dns.exception.DNSException(
+                'its answer was truncated over TCP as well as UDP'
+            )
     rrset = response.get_rrset(response.answer, name, dns.rdataclass.IN, rdtype)
     rrsig = response.get_rrset(
         response.answer,
@@ -245,6 +260,22 @@ def _ask(name, rdtype, address, budget):
         covers=rdtype,
     )
     return response, Answer(rrset, rrsig)
+
+
+def _ancestor(name, response):
+    '''
+    The zone above ``name`` that a response without the records asked for
+    comes from, going by the SOA record that comes with those, None when it's
+    from the zone itself or doesn't say.
+    '''
+    for rrset in response.authority:
+        if (
+            rrset.rdtype == dns.rdatatype.SOA
+            and name != rrset.name
+            and name.is_subdomain(rrset.name)
+        ):
+            return rrset.name
+    return None
 
 
 def _probe(zone_name, ns_name, address, in_parent, budget):
@@ -257,6 +288,7 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
     name = dns.name.from_text(zone_name)
     status = OK
     error = None
+    ancestor = None
     answers = {}
     for rdtype in (dns.rdatatype.SOA, dns.rdatatype.DNSKEY, dns.rdatatype.NS):
         type_text = dns.rdatatype.to_text(rdtype)
@@ -267,8 +299,13 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
             error = f'{type_text} query: {e}'
             break
         except OSError as e:
-            status = UNREACHABLE
-            error = f'can\'t be reached from here: {_error(e)}'
+            if answers:
+                # it did answer before
+                status = NO_ANSWER
+                error = f'{type_text} query: {_error(e)}'
+            else:
+                status = UNREACHABLE
+                error = f'can\'t be reached from here: {_error(e)}'
             break
         except (EOFError, dns.exception.DNSException) as e:
             status = NO_ANSWER
@@ -284,6 +321,15 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
                 ', it doesn\'t serve the zone'
             )
             break
+        if answer.rrset is None:
+            ancestor = _ancestor(name, response)
+            if ancestor is not None:
+                status = LAME
+                error = (
+                    f'answered the {type_text} query with authority for '
+                    f'{ancestor}, it doesn\'t serve the zone'
+                )
+                break
         answers[type_text.lower()] = answer
     log.info(
         'observe: zone=%s, %s (%s): %s%s',
@@ -298,6 +344,7 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
         address=address,
         status=status,
         in_parent=in_parent,
+        ancestor=ancestor,
         error=error,
         **answers,
     )
@@ -383,15 +430,27 @@ def observe(zone_name, method='resolver', budget=None):
 
     ask(delegation.nameservers, True)
     # nameservers in the zone's own NS records that the parent doesn't
-    # delegate to, resolvers may use them too. Names compare without regard to
-    # case.
-    apex = {
-        rdata.target
-        for server in servers
-        if server.ns is not None
-        for rdata in server.ns.rrset or []
-    }
-    ask(sorted(apex - set(delegation.nameservers)), False)
+    # delegate to, resolvers may use them too, and those in theirs. Names
+    # compare without regard to case.
+    asked = set(delegation.nameservers)
+    while True:
+        found = {
+            rdata.target
+            for server in servers
+            if server.ns is not None
+            for rdata in server.ns.rrset or []
+        }
+        names = sorted(found - asked)
+        room = max(0, MAX_NAMESERVERS - len(asked))
+        if not names[:room]:
+            break
+        ask(names[:room], False)
+        asked.update(names[:room])
+    for name in names:
+        nameserver_errors[name] = (
+            f'it wasn\'t asked, the zone has more than {MAX_NAMESERVERS} '
+            'nameservers'
+        )
     return ZoneObservation(
         zone_name=zone_name,
         method=method,

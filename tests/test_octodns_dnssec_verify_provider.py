@@ -27,7 +27,7 @@ from observations import (
     signed_server,
 )
 from signers import DnssecProvider
-from test_octodns_dnssec_verify_verdict import failed, look_up, unsigned
+from test_octodns_dnssec_verify_verdict import PARENT, failed, look_up, unsigned
 
 from octodns.provider.base import BaseProvider
 from octodns.zone import Zone
@@ -45,6 +45,7 @@ from octodns_dnssec_verify.checks import (
     WARNING,
 )
 from octodns_dnssec_verify.explain import explain
+from octodns_dnssec_verify.lookup import Delegation
 from octodns_dnssec_verify.provider import (
     CANT_COMPARE,
     IN_PROGRESS,
@@ -590,6 +591,19 @@ class TestAddProvider(TestCase):
             (*own, *provider.blockers),
             add_provider(evaluation, provider).first_ds.blockers,
         )
+
+    def test_shared_delegation(self):
+        # that the delegation can't be seen isn't all when the provider isn't
+        # ready either
+        shared = Delegation(PARENT, [server().name], {}, True)
+        evaluation = look_up(
+            server(), parent_ds=(), candidates=(), delegation=shared
+        )
+        first_ds = explain(evaluation).first_ds
+        self.assertNotIn('sorted out', first_ds.meaning)
+        found = keys_of(target(KSK, in_progress=True))
+        first_ds = explain(add_provider(evaluation, found)).first_ds
+        self.assertIn('sorted out', first_ds.meaning)
 
     def explained(self, *targets):
         (ret,) = (

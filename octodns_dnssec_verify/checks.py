@@ -102,8 +102,10 @@ KEY_UNUSABLE = 'key-unusable'
 KEY_DOESNT_SIGN = 'key-doesnt-sign'
 #: A DS record's digest is SHA-1, they mustn't be made any more (RFC 8624).
 SHA1_DIGEST = 'sha1-digest'
-#: A nameserver's addresses couldn't be looked up, or it has none.
-ADDRESS_LOOKUP = 'address-lookup'
+#: A nameserver may have addresses that weren't asked, for a failed lookup, the
+#: number of nameservers or having none, see
+#: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.nameserver_errors`.
+NAMESERVER_ERROR = 'nameserver-error'
 #: A nameserver is in the parent's delegation and no server's NS records.
 ONLY_AT_PARENT = 'only-at-parent'
 #: A nameserver is in the zone's own NS records and not in the delegation.
@@ -400,8 +402,8 @@ def check_nameservers_answer(facts):
     nameserver wasn't checked at any address,
     :data:`ADDRESSES_UNCHECKED` when each one was at another address, or
     :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
-    their status, and the nameservers without known addresses,
-    :data:`ADDRESS_LOOKUP`.
+    their status, and the nameservers that may have others,
+    :data:`NAMESERVER_ERROR`.
     '''
     observation = facts.observation
     if observation.not_delegated is not None:
@@ -413,7 +415,7 @@ def check_nameservers_answer(facts):
         for server in observation.servers
         if server.status != OK
     ) + tuple(
-        NameserverDetail(name, ADDRESS_LOOKUP)
+        NameserverDetail(name, NAMESERVER_ERROR)
         for name in observation.nameserver_errors
     )
     answered = {
@@ -424,7 +426,7 @@ def check_nameservers_answer(facts):
     reasons = {detail.reason for detail in details}
     if not answered:
         status, code = SKIPPED, NONE_ANSWERED
-    elif reasons & {NO_ANSWER, LAME, ADDRESS_LOOKUP}:
+    elif reasons & {NO_ANSWER, LAME, NAMESERVER_ERROR}:
         status, code = WARNING, SOME_FAILED
     elif {detail.name for detail in details} - answered:
         status, code = WARNING, SOME_UNCHECKED

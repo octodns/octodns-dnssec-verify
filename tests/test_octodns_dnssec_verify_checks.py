@@ -55,7 +55,6 @@ from observations import (
 
 from octodns_dnssec_verify import checks
 from octodns_dnssec_verify.checks import (
-    ADDRESS_LOOKUP,
     ADDRESSES_UNCHECKED,
     ALL_ANSWERED,
     ALL_SIGNED,
@@ -77,6 +76,7 @@ from octodns_dnssec_verify.checks import (
     LOOKUP_FAILED,
     MATCHES,
     MISMATCH,
+    NAMESERVER_ERROR,
     NO_APEX_NS,
     NO_DNSKEY,
     NO_SOA,
@@ -506,7 +506,7 @@ class TestNameservers(ChecksTestCase):
             SKIPPED,
             NONE_ANSWERED,
             found['nameservers-answer'],
-            [NO_ANSWER, UNREACHABLE, ADDRESS_LOOKUP],
+            [NO_ANSWER, UNREACHABLE, NAMESERVER_ERROR],
         )
         self.assertNotIn('nameservers-signed', found)
         self.assertNotIn('dnskey-signature', found)
@@ -532,7 +532,7 @@ class TestNameservers(ChecksTestCase):
         check = self.answer(ns2(status=NO_ANSWER, ns=None))
         self.assert_finding(WARNING, SOME_FAILED, check, [NO_ANSWER])
         check = self.answer(nameserver_errors={NS3: 'nope'})
-        self.assert_finding(WARNING, SOME_FAILED, check, [ADDRESS_LOOKUP])
+        self.assert_finding(WARNING, SOME_FAILED, check, [NAMESERVER_ERROR])
         self.assertEqual(NS3, check.details[0].name)
         self.assertIsNone(check.details[0].server)
 

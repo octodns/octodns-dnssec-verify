@@ -38,7 +38,7 @@ msgpack==1.2.4
 mypy-extensions==1.2.0
 natsort==8.4.0
 nh3==0.3.8
-octodns==1.22.0
+octodns @ git+https://github.com/octodns/octodns.git@f4000541c0b97f4d6dbe5e9e8c45b9398e25c14a
 packaging==26.4
 pathspec==1.1.1
 platformdirs==4.16.0

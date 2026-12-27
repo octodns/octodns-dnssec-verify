@@ -368,8 +368,18 @@ class TestVocabulary(TestCase):
             },
             verdict.PENDING: coverage
             | set(verdict._DS_NEEDS)
-            | constants(verdict, '_no_ds_works', '_pending_reasons')
-            - {validate.VALID},
+            | constants(verdict, '_pending_reason')
+            - {
+                # what it goes by, these are something else in the verdict
+                validate.DNSKEY_SIGNATURE,
+                validate.NOT_ANSWERED,
+                validate.UNSIGNED,
+                validate.VALID,
+                verdict.EXPIRES_SOON,
+                verdict.NO_CANDIDATES,
+            }
+            # and these are the same
+            | {validate.CHECK_LIMIT, validate.SIGNATURE_UNVERIFIABLE},
         }
         self.assertLessEqual(
             constants(verdict, '_unverified_reasons') - {validate.UNKNOWN},

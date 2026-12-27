@@ -77,8 +77,9 @@ def signed_server(address, ns=(NS1, NS2), **kwargs):
     )
 
 
-def to_tests(name=ZONE, rdtype='NS'):
-    # the root refers name to the tests. TLD
+def to_tests(name='tests.', rdtype='NS'):
+    # the root refers name to the tests. TLD, a zone's delegation is looked up
+    # one label at a time so it's only asked about tests. itself
     return {
         (ROOT, name, rdtype): dns_referral(
             'tests.', ['ns.tests.'], {'ns.tests.': [TLD]}
@@ -545,7 +546,7 @@ class TestObserve(ObserveTestCase):
         seen, _, _, logs = self.observe({})
         self.assertIsNone(seen.delegation)
         self.assertEqual(
-            'no usable response from the servers for . to signed.tests. NS',
+            'no usable response from the servers for . to tests. NS',
             str(seen.delegation_error),
         )
         self.assertIsNone(seen.not_delegated)
@@ -555,7 +556,7 @@ class TestObserve(ObserveTestCase):
         self.assertEqual(
             'INFO:DnssecVerify:observe: zone=signed.tests., couldn\'t find '
             'the delegation: no usable response from the servers for . to '
-            'signed.tests. NS',
+            'tests. NS',
             logs[-1],
         )
 

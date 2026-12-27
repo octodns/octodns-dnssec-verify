@@ -409,6 +409,26 @@ def _signatures(answer, keys, now):
     return tuple(ret)
 
 
+def soa_signatures(server, keys, now):
+    '''
+    Check the signatures over a server's SOA record with other keys than the
+    ones it serves, the way that :func:`validate` does with those and within
+    the same limits. Resolvers keep a zone's DNSKEY records and use them for
+    whatever its other servers answer.
+
+    :param server: The server.
+    :type server: ServerFacts
+    :param keys: The keys, e.g. the ones that another server serves.
+    :type keys: collection of Key
+    :param now: The time to judge the signatures at, seconds since the epoch.
+    :type now: int or float
+
+    :return: What :attr:`ServerFacts.soa_signatures` would be with them.
+    :rtype: tuple[Signature, ...]
+    '''
+    return _signatures(server.observation.soa, keys, now)
+
+
 def _signed(server):
     # one without signatures is enough to tell that it's unsigned, even when
     # the other query wasn't answered

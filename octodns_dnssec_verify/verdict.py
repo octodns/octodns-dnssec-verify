@@ -3,9 +3,7 @@
 # record can be published, without any text for users
 #
 
-from collections import Counter
 from dataclasses import dataclass
-from itertools import permutations, product
 
 from .checks import (
     ALL_SIGNED,
@@ -26,7 +24,6 @@ from .validate import (
     FORBIDDEN_ALGORITHM,
     INSECURE,
     INVALID,
-    MAX_KEYS,
     NO_DS,
     NO_MATCHING_KEY,
     NO_USABLE_DS,
@@ -38,11 +35,11 @@ from .validate import (
     UNSUPPORTED_ALGORITHM,
     UNVERIFIABLE,
     VALID,
-    VALIDATES,
     DsFacts,
     ServerFacts,
     ZoneFacts,
     signed_by,
+    soa_signatures,
     validate,
 )
 
@@ -50,15 +47,14 @@ from .validate import (
 # validate it, it isn't signed or no DS record is one they use.
 #: The parent doesn't delegate the zone.
 UNDELEGATED = 'undelegated'
-#: Validators fail it on a server that answered.
+#: Validators fail it on a server that answered, all of them or those that only
+#: use DS records of the strongest digest type.
 BROKEN = 'broken'
 #: It can't be told.
 UNVERIFIED = 'unverified'
 #: It's signed, the parent has no DS records, so it isn't validated.
 PENDING = 'pending'
-#: Validators that use DS records of any digest type validate it on every server
-#: that answered. Only without reasons does it say that every validator does on
-#: every nameserver.
+#: Every validator validates it on every nameserver, whatever the reasons are.
 SECURE = 'secure'
 
 # Why, next to the reasons in validate and, for PENDING, the ids of checks.
@@ -70,25 +66,27 @@ FAILS_ON_ALL = 'fails-on-all'
 FAILS_ON_SOME = 'fails-on-some'
 #: UNVERIFIED, it isn't known whether the parent delegates it, or to what.
 DELEGATION_UNKNOWN = 'delegation-unknown'
-#: SECURE, validators that only use DS records of the strongest digest type
-#: fail it, or UNVERIFIED next to why it is for the others.
+#: BROKEN, for validators that only use DS records of the strongest digest type.
+#: The others aren't known to fail it.
 STRONGEST_FAILS = 'strongest-fails'
-#: SECURE and PENDING, not every address of every nameserver is covered, see
+#: UNVERIFIED and PENDING, not every address of every nameserver is covered, see
 #: :attr:`~octodns_dnssec_verify.validate.ZoneFacts.complete`.
 INCOMPLETE = 'incomplete'
-#: SECURE and PENDING, the parent's servers serve the zone too and answered with
+#: UNVERIFIED and PENDING, the parent's servers serve the zone too and answered with
 #: its own NS records, so the nameservers and addresses that the parent has for
 #: it weren't seen, see
 #: :attr:`~octodns_dnssec_verify.observe.ZoneObservation.shared`. It also blocks
 #: a first DS record.
 SHARED_DELEGATION = 'shared-delegation'
-#: SECURE and PENDING, a server's SOA record isn't known to have a valid and
+#: UNVERIFIED and PENDING, a server's SOA record isn't known to have a valid and
 #: current signature by a key that another one serves. Resolvers keep the DNSKEY
 #: records of one and use them for what others answer (RFC 8901 section 3). It
 #: also blocks a first DS record.
 KEYS_NOT_SHARED = 'keys-not-shared'
-#: SECURE, the parent also has a DS record for an algorithm that's taken not to
-#: be used. How validators that do use it see the zone isn't known.
+#: SECURE, the parent also has a DS record for an algorithm that validators
+#: don't support. One for an algorithm that's only forbidden, RSASHA1, makes it
+#: UNVERIFIED for ``forbidden-algorithm``: there are validators that still use
+#: those, and how they see the zone isn't worked out.
 UNUSABLE_DS = 'unusable-ds'
 
 # What blocks a first DS record, next to those above and the ones in validate
@@ -98,9 +96,10 @@ NOT_DELEGATED = 'not-delegated'
 #: There's no DS record to publish.
 NO_CANDIDATES = 'no-candidates'
 #: A server's SOA record has no valid and current signature by a key with the
-#: DS record's own algorithm (RFC 4035 section 2.2). For PENDING, no algorithm
-#: is known to sign both a server's DNSKEY records and the SOA record that it or
-#: another one has, so that's so for any DS record that works for the former.
+#: DS record's own algorithm (RFC 4035 section 2.2). For PENDING that's so for
+#: any DS record: no algorithm is known to sign the DNSKEY and the SOA records of
+#: every server. With ``no-matching-key`` no key is known to sign the DNSKEY
+#: records of every server.
 ALGORITHM_NOT_SIGNED = 'algorithm-not-signed'
 #: A signature the DS record needs expires soon, see
 #: :data:`~octodns_dnssec_verify.checks.SIGNATURE_EXPIRY_WARNING`.
@@ -126,6 +125,7 @@ _REASON_CHECKS = {
     INCOMPLETE: ('nameservers-answer',),
     KEYS_NOT_SHARED: ('dnskey-consistent',),
     NO_DS: ('parent-ds', 'nameservers-signed'),
+    NO_MATCHING_KEY: ('dnskey-consistent', 'dnskey-signature'),
     NOT_ANSWERED: ('nameservers-answer',),
     SHARED_DELEGATION: ('delegation',),
     **{id: (id,) for id in _DS_NEEDS},
@@ -143,8 +143,7 @@ class Verdict:
     #: :data:`SECURE`, :data:`PENDING` or
     #: :data:`~octodns_dnssec_verify.validate.INSECURE`.
     status: str
-    #: Why, or what limits it. A :data:`SECURE` one without any is the only one
-    #: that says all validators validate the zone on all its nameservers.
+    #: Why, or what else there is to it.
     reasons: tuple[str, ...] = ()
     #: The findings that have more about it, most severe first.
     findings: tuple[Finding, ...] = ()
@@ -213,69 +212,105 @@ def _unknown_reasons(facts):
         yield NOT_ANSWERED
 
 
-def _limited(server):
-    # whether validators may give up on it, or a signature it takes wasn't
+def _limited(signatures):
+    # whether validators may give up on them, or one that it takes wasn't
     # checked
-    return any(
-        signature.current and signature.limited
-        for signature in server.dnskey_signatures + server.soa_signatures
-    )
+    return any(s.current and s.limited for s in signatures)
 
 
-def _keys_not_shared(facts):
-    # the pairs of servers where the first one's SOA record is fine with its
-    # own keys and isn't known to be with those of the second one
+def _with_keys_of_others(facts):
+    '''
+    What validators make of each server's SOA record with the DNSKEY records
+    that they have from another one. Those with the same keys as the server
+    itself make no difference and are left out, and each distinct set of keys
+    is only checked once for a server.
+
+    :return: The server, the other one, and the signatures over the former's
+             SOA record as checked with the latter's keys.
+    :rtype: list[tuple[ServerFacts, ServerFacts, tuple[Signature, ...]]]
+    '''
     signed = [server for server in facts.servers if server.signed]
-    for server, other in permutations(signed, 2):
-        signatures = server.soa_signatures
-        if signed_by(signatures, server.keys) != VALID:
+    ret = []
+    for server in signed:
+        own = frozenset(server.keys)
+        checked = {}
+        for other in signed:
+            keys = frozenset(other.keys)
+            if keys == own:
+                continue
+            if keys not in checked:
+                checked[keys] = soa_signatures(server, other.keys, facts.now)
+            ret.append((server, other, checked[keys]))
+    return ret
+
+
+def _keys_not_shared(pairs):
+    # those where the SOA record is fine with the server's own keys and isn't
+    # known to be with the other one's, and why
+    for server, other, signatures in pairs:
+        if signed_by(server.soa_signatures, server.keys) != VALID:
             continue
-        # A signature was only checked with the keys of its own server. A key
-        # that only the other one serves has no result, even when its key tag
-        # fits, so that's never taken for valid.
-        tags = Counter(
-            (key.key_tag, key.algorithm)
-            for key in set(other.keys)
-            if key.problem is None
-        )
-        if signed_by(signatures, other.keys) != VALID or any(
-            s.current and tags[(s.key_tag, s.algorithm)] > MAX_KEYS
-            for s in signatures
-        ):
-            yield server, other
+        if _limited(signatures):
+            yield server, other, CHECK_LIMIT
+        elif signed_by(signatures, other.keys) != VALID:
+            yield server, other, KEYS_NOT_SHARED
 
 
-def _algorithms(signatures, keys):
-    # the ones that sign a set of records
-    return {s.algorithm for s in signatures if signed_by([s], keys) == VALID}
+def _signs(signatures, keys, now):
+    return signed_by(signatures, keys) == VALID
 
 
-def _algorithm_not_signed(facts):
-    # whether there's a server without an algorithm that signs both its DNSKEY
-    # records and, by its keys, the SOA record of each server
+def _signs_for_long(signatures, keys, now):
+    return _signature_blocker(signatures, keys, now, DNSKEY_SIGNATURE) is None
+
+
+def _no_ds_works(facts, pairs, signs):
+    # why there's no DS record that would work on every server. What signs
+    # nothing at all on some server is left to the checks of the signatures.
+    now = facts.now
     signed = [server for server in facts.servers if server.signed]
-    for server, other in product(signed, repeat=2):
-        dnskey = _algorithms(other.dnskey_signatures, other.keys)
-        soa = _algorithms(server.soa_signatures, other.keys)
-        # without any there's more wrong than that
-        if dnskey and soa and not dnskey & soa:
-            return True
-    return False
+    signers = [
+        {key for key in s.keys if signs(s.dnskey_signatures, [key], now)}
+        for s in signed
+    ]
+    signers = [keys for keys in signers if keys]
+    algorithms = []
+    for signatures, keys in [(s.soa_signatures, s.keys) for s in signed] + [
+        (signatures, other.keys) for _, other, signatures in pairs
+    ]:
+        by_algorithm = {}
+        for key in keys:
+            by_algorithm.setdefault(key.algorithm, []).append(key)
+        found = {
+            a for a, k in by_algorithm.items() if signs(signatures, k, now)
+        }
+        if found:
+            algorithms.append(found)
+    keys = set.intersection(*signers) if signers else set()
+    if signers and not keys:
+        yield NO_MATCHING_KEY
+    # it has to be the DS record's, of one of those keys when there are any
+    algorithms += [{key.algorithm for key in found} for found in signers]
+    if keys:
+        algorithms.append({key.algorithm for key in keys})
+    if algorithms and not set.intersection(*algorithms):
+        yield ALGORITHM_NOT_SIGNED
 
 
-def _coverage_reasons(facts):
+def _coverage_reasons(facts, pairs):
     # what the outcomes don't cover
     if not facts.complete:
         yield INCOMPLETE
     if facts.observation.shared:
         yield SHARED_DELEGATION
-    if any(_keys_not_shared(facts)):
-        yield KEYS_NOT_SHARED
+    for _, _, reason in _keys_not_shared(pairs):
+        yield reason
 
 
 def _pending_reasons(facts, findings):
     # what's in the way of a DS record whichever it is
-    yield from _coverage_reasons(facts)
+    pairs = _with_keys_of_others(facts)
+    yield from _coverage_reasons(facts, pairs)
     for finding in findings:
         fine = _DS_NEEDS.get(finding.check)
         if fine is not None and finding.code not in fine:
@@ -288,30 +323,28 @@ def _pending_reasons(facts, findings):
     ):
         # its code may be about others that are only left over
         yield 'signature-validity'
-    if _algorithm_not_signed(facts):
-        yield ALGORITHM_NOT_SIGNED
-    if any(_limited(server) for server in facts.servers):
+    reasons = tuple(_no_ds_works(facts, pairs, _signs))
+    yield from reasons
+    if not reasons and any(_no_ds_works(facts, pairs, _signs_for_long)):
+        # there's one, only not for long
+        yield 'signature-validity'
+    if any(
+        _limited(server.dnskey_signatures + server.soa_signatures)
+        for server in facts.servers
+    ):
         yield CHECK_LIMIT
 
 
-def _secure_reasons(facts):
-    if facts.strongest_digest == FAILS:
-        yield STRONGEST_FAILS
-    yield from _coverage_reasons(facts)
-    if any(
-        ds.problem in (FORBIDDEN_ALGORITHM, UNSUPPORTED_ALGORITHM)
-        for ds in facts.ds
-    ):
-        yield UNUSABLE_DS
-
-
-def _chain_reasons(facts):
-    if facts.strongest_digest == FAILS:
-        yield STRONGEST_FAILS
+def _unverified_reasons(facts):
+    # why it isn't known that every validator validates it everywhere, when
+    # none is known not to
     for server in _checked(facts):
         for chain in (server.any_digest, server.strongest_digest):
             if chain.outcome == UNKNOWN:
                 yield chain.reason
+    yield from _coverage_reasons(facts, _with_keys_of_others(facts))
+    if any(ds.problem == FORBIDDEN_ALGORITHM for ds in facts.ds):
+        yield FORBIDDEN_ALGORITHM
 
 
 def _status(facts, findings):
@@ -321,6 +354,8 @@ def _status(facts, findings):
     if facts.any_digest == FAILS:
         everywhere = all(s.any_digest.outcome == FAILS for s in checked)
         return BROKEN, (FAILS_ON_ALL if everywhere else FAILS_ON_SOME,)
+    if facts.strongest_digest == FAILS:
+        return BROKEN, (STRONGEST_FAILS,)
     unknown = tuple(_unknown_reasons(facts))
     if unknown:
         return UNVERIFIED, unknown
@@ -330,18 +365,21 @@ def _status(facts, findings):
         if any(server.signed for server in checked):
             return PENDING, _pending_reasons(facts, findings)
         return INSECURE, (NO_DS,)
-    if facts.any_digest == VALIDATES and facts.strongest_digest != UNKNOWN:
-        return SECURE, _secure_reasons(facts)
-    return UNVERIFIED, _chain_reasons(facts)
+    reasons = tuple(_unverified_reasons(facts))
+    if reasons:
+        return UNVERIFIED, reasons
+    if any(ds.problem == UNSUPPORTED_ALGORITHM for ds in facts.ds):
+        return SECURE, (UNUSABLE_DS,)
+    return SECURE, ()
 
 
 def judge(facts, findings):
     '''
     Sum up what's known of a zone. That it isn't delegated comes first, then
-    that a server fails, then what isn't known, and then the rest. For
-    :data:`SECURE` it's known to validate on the servers that answered, for
-    validators that use DS records of any digest type. Only one without reasons
-    says that every validator validates it on every nameserver.
+    that some validators fail it on a server, then what isn't known, and then
+    the rest. It's only :data:`SECURE` when every validator is known to
+    validate it on every nameserver, so that can be relied on without looking
+    at the reasons.
 
     :param facts: How validators see the zone.
     :type facts: ZoneFacts
@@ -390,10 +428,10 @@ def _signature_blocker(signatures, keys, now, missing):
     return None
 
 
-def _soa_blocker(server, ds, now, keys, missing):
+def _soa_blocker(signatures, ds, now, keys, missing):
     # some validators only support the DS record's algorithm
     same = [key for key in keys if key.algorithm == ds.rdata.algorithm]
-    return _signature_blocker(server.soa_signatures, same, now, missing)
+    return _signature_blocker(signatures, same, now, missing)
 
 
 def _server_blockers(server, ds, now):
@@ -406,7 +444,9 @@ def _server_blockers(server, ds, now):
         _signature_blocker(
             server.dnskey_signatures, matched, now, DNSKEY_SIGNATURE
         ),
-        _soa_blocker(server, ds, now, server.keys, ALGORITHM_NOT_SIGNED),
+        _soa_blocker(
+            server.soa_signatures, ds, now, server.keys, ALGORITHM_NOT_SIGNED
+        ),
     } - {None}
 
 
@@ -420,19 +460,21 @@ def _candidate_problem(ds):
 def _keys_blockers(trial, suitable):
     # what's in the way when resolvers use the keys of one server for what
     # another one answers
-    not_shared = list(_keys_not_shared(trial))
-    for server, other in not_shared:
-        yield Blocker(KEYS_NOT_SHARED, server=server, keys_from=other)
-    signed = [server for server in trial.servers if server.signed]
-    for server, other in permutations(signed, 2):
-        if (server, other) in not_shared:
+    now = trial.now
+    pairs = _with_keys_of_others(trial)
+    not_shared = list(_keys_not_shared(pairs))
+    for server, other, reason in not_shared:
+        yield Blocker(reason, server=server, keys_from=other)
+    told = [(server, other) for server, other, _ in not_shared]
+    for server, other, signatures in pairs:
+        if (server, other) in told:
             continue
         for ds in suitable:
             own = _soa_blocker(
-                server, ds, trial.now, server.keys, ALGORITHM_NOT_SIGNED
+                server.soa_signatures, ds, now, server.keys, KEYS_NOT_SHARED
             )
             reason = _soa_blocker(
-                server, ds, trial.now, other.keys, KEYS_NOT_SHARED
+                signatures, ds, now, other.keys, KEYS_NOT_SHARED
             )
             if own is None and reason is not None:
                 yield Blocker(reason, ds, server, other)
@@ -459,18 +501,20 @@ def _blockers(trial):
         else:
             yield Blocker(problem, ds)
     for server in trial.servers:
-        if not server.signed:
+        if server.signed:
+            found = [
+                Blocker(reason, ds, server)
+                for ds in suitable
+                for reason in sorted(_server_blockers(server, ds, trial.now))
+            ]
+        else:
             reason = NOT_ANSWERED if server.signed is None else UNSIGNED
-            yield Blocker(reason, server=server)
-            continue
-        found = [
-            Blocker(reason, ds, server)
-            for ds in suitable
-            for reason in sorted(_server_blockers(server, ds, trial.now))
-        ]
+            found = [Blocker(reason, server=server)]
         yield from found
-        # whatever the candidates are, unless one already ran into it
-        if _limited(server) and CHECK_LIMIT not in {b.reason for b in found}:
+        # whatever else there is, unless one already ran into it
+        if _limited(
+            server.dnskey_signatures + server.soa_signatures
+        ) and CHECK_LIMIT not in {b.reason for b in found}:
             yield Blocker(CHECK_LIMIT, server=server)
     yield from _keys_blockers(trial, suitable)
 

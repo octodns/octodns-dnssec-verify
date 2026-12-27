@@ -1331,9 +1331,11 @@ SOURCE_NOT_FOUND = (
 )
 #: What went wrong for a zone whose name can't be one.
 CONFIG_NAMELESS = 'The config has a zone without a name'
-LISTED_NAMELESS = 'The source "{source}" lists a zone without a name'
-LISTED_INVALID = (
-    'The source "{source}" lists "{name}", that\'s no name of a zone'
+LISTED_NAMELESS = 'The source {source} lists a zone without a name'
+LISTED_INVALID = 'The source {source} lists {name}, that\'s no name of a zone'
+LISTED_NOT_TEXT = (
+    'The source {source} lists {value}, that isn\'t text, so it\'s no name of a '
+    'zone'
 )
 #: What's shown in place of the name of one without any.
 NAMELESS = '""'
@@ -1344,10 +1346,10 @@ NOT_EXPANDED = (
 )
 #: What went wrong when a DS record can't be read, and where that one is from.
 INVALID_RECORD = (
-    'the {type} record "{record}" from {source} isn\'t valid: {error}'
+    'the {type} record "{record}" from {origin} isn\'t valid: {error}'
 )
 FROM_PARENT = 'the parent zone'
-FROM_PROVIDER = 'your DNS provider ("{provider}")'
+FROM_PROVIDER = 'your DNS provider ({provider})'
 #: After all zones, how many have which status.
 ZONES_CHECKED = 'Zones: {found}.'
 NO_ZONES = (

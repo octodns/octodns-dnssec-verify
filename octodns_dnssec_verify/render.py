@@ -36,7 +36,7 @@ class Result:
     zone: str
     #: None when it couldn't be checked.
     explanation: Explanation | None = None
-    #: Why it couldn't be, None when it was. It's escaped here.
+    #: Why it couldn't be, None when it was. What's in it is escaped already.
     error: str | None = None
 
 
@@ -87,7 +87,7 @@ def _zone_lines(result, problems_only):
     yield _heading(result)
     explanation = result.explanation
     if explanation is None:
-        yield f'  {escaped(result.error)}'
+        yield f'  {result.error}'
         return
     yield f'  {explanation.verdict.summary}'
     for line in explanation.verdict.details:
@@ -195,7 +195,7 @@ def _first_ds_json(first_ds):
 def _zone_json(result, brief, problems_only):
     explanation = result.explanation
     ret = {
-        'error': None if result.error is None else escaped(result.error),
+        'error': result.error,
         'verdict': explanation and _verdict_json(explanation.verdict),
     }
     if brief:

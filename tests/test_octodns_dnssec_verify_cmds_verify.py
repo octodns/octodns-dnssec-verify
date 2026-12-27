@@ -315,7 +315,10 @@ class TestOutput(CommandTestCase):
                 'keys': {'invalid.example.': [{'ds': ['1 13 3 ab']}]},
             },
             'plain': {'class': 'signers.PlainProvider'},
-            'names': {'class': 'signers.ListProvider', 'zones': ['', '*.a.']},
+            'names': {
+                'class': 'signers.ListProvider',
+                'zones': ['', '*.a.', 5],
+            },
         }
         with explain_tests.marked_texts() as marked:
             run()
@@ -1082,38 +1085,71 @@ class TestUntrusted(CommandTestCase):
 
     def test_ids(self):
         # it isn't told in another way in an error than elsewhere
+        for id, told in (
+            (self.ODD, f'"{self.ESCAPED}"'),
+            ('q"u', '"q\\"u"'),
+            ('foo", "bar', '"foo\\", \\"bar"'),
+            ('\\"', '"\\\\\\""'),
+            ('', '""'),
+        ):
+            with self.subTest(id=id):
+                self.assert_id(id, told)
+
+    def assert_id(self, id, told):
         zone = {
             'sources': ['plain'],
-            'targets': [self.ODD],
+            'targets': [id],
             'dnssec': {'enabled': True},
         }
-        for keys in (
-            {'example.com.': [{'ds': ['1 13 3 ab']}]},
-            {'example.com.': [{'dnskey': ZSK[1].to_text(), 'state': 'active'}]},
+        for key, expected in (
+            ({'ds': ['1 13 3 ab']}, f'your DNS provider ({told})'),
+            (
+                {
+                    'dnskey': fixed_key(50391, 256)[1].to_text(),
+                    'state': 'active',
+                },
+                f'but {told} reports it.',
+            ),
         ):
             providers = {
                 'plain': {'class': 'signers.PlainProvider'},
-                self.ODD: {'class': 'signers.DnssecProvider', 'keys': keys},
+                id: {
+                    'class': 'signers.DnssecProvider',
+                    'keys': {'example.com.': [key]},
+                },
             }
             with self.config(
                 {'zones': {'example.com.': zone}, 'providers': providers}
             ) as config:
                 _, out, _ = self.run_main(config=config)
-            self.assertIn(f'"{self.ESCAPED}"', out)
+                _, as_json, _ = self.run_main(
+                    '--output-format', 'json', config=config
+                )
+            self.assertIn(expected, out)
+            self.assertIn(dumps(expected)[1:-1], as_json)
         # one that has the zones
-        providers = {
-            'signer': {'class': 'signers.DnssecProvider'},
-            self.ODD: {'class': 'signers.ListProvider', 'zones': [None]},
-        }
-        zone = {**zone, 'sources': [self.ODD], 'targets': ['signer']}
-        with self.config(
-            {'zones': {'*': zone}, 'providers': providers}
-        ) as config:
-            status, out, _ = self.run_main(config=config)
-        self.assertEqual(2, status)
-        self.assertIn(
-            f'None Not checked\n  The source "{self.ESCAPED}" lists "None"', out
-        )
+        for listed, zone_told, error in (
+            (
+                None,
+                'None (NoneType)',
+                'lists None (NoneType), that isn\'t text, so it\'s no name of a '
+                'zone',
+            ),
+            ('*q"', '*q"', 'lists "*q\\"", that\'s no name of a zone'),
+        ):
+            providers = {
+                'signer': {'class': 'signers.DnssecProvider'},
+                id: {'class': 'signers.ListProvider', 'zones': [listed]},
+            }
+            zone = {**zone, 'sources': [id], 'targets': ['signer']}
+            with self.config(
+                {'zones': {'*': zone}, 'providers': providers}
+            ) as config:
+                status, out, _ = self.run_main(config=config)
+            self.assertEqual(2, status)
+            self.assertIn(
+                f'{zone_told} Not checked\n  The source {told} {error}\n', out
+            )
 
     def test_dns(self):
         odd = dns.exception.DNSException(self.ODD)

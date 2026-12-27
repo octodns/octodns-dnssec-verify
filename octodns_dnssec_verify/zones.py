@@ -14,17 +14,43 @@ from types import SimpleNamespace
 from octodns.idna import IdnaError, idna_encode
 
 from . import texts
+from .explain import escaped, quoted
 
 log = getLogger('DnssecVerify')
 
 # there's no such attribute, one can be None
 _MISSING = object()
+# what's quoted, everything else is only escaped
+_QUOTED = {'name', 'provider', 'source'}
 
 
 class ZoneError(Exception):
     '''
-    A zone can't be checked, with a text for users.
+    A zone can't be checked, with a text for users. As a string it's as is, for
+    logs, which are escaped as a whole.
+
+    :param template: One of the texts.
+    :type template: str
+    :param values: What's filled in.
+    :type values: dict
     '''
+
+    def __init__(self, template, **values):
+        super().__init__(
+            template.format(
+                **{
+                    key: f'"{value}"' if key in _QUOTED else value
+                    for key, value in values.items()
+                }
+            )
+        )
+        #: The text to show, with everything in it escaped once.
+        self.text = template.format(
+            **{
+                key: (quoted if key in _QUOTED else escaped)(value)
+                for key, value in values.items()
+            }
+        )
 
 
 def _message(e):
@@ -52,17 +78,17 @@ def _once(list_zones):
 
 def _remember(provider):
     # Makes a provider say the same zones each time, and returns what undoes
-    # that, None when there's nothing to remember.
-    if not hasattr(provider, 'list_zones'):
-        return None
+    # that, None when it isn't done. It's only done where that leaves it exactly
+    # as it was. Not with a property or a slot: with a setter there can be
+    # more behind it than what it returns.
     attribute = getattr_static(type(provider), 'list_zones', None)
     if hasattr(attribute, '__set__'):
-        # a property or a slot, that comes before what's in vars
-        own = provider.list_zones
-        provider.list_zones = _once(own)
-        return lambda: setattr(provider, 'list_zones', own)
+        return None
     attributes = vars(provider)
+    # looking for it can already set it
     before = attributes.get('list_zones', _MISSING)
+    if not hasattr(provider, 'list_zones'):
+        return None
     attributes['list_zones'] = _once(provider.list_zones)
 
     def undo():
@@ -78,35 +104,42 @@ def _remember(provider):
 def _listed_once(manager):
     # What a source has can change any time. Within a run every lookup has to
     # see the same zones, or one that was there at first is left out without a
-    # word. Core asks the provider each time, so that has to remember it.
+    # word. Core asks the provider each time, so that has to remember it. One
+    # where that can't be done is asked by core and, when that fails, once more
+    # by _expand. What it says can differ between those two, there's no way to
+    # know what it told core.
     undos = []
     try:
         for id, provider in manager.providers.items():
             try:
                 undo = _remember(provider)
             except Exception:
-                # one that doesn't allow that is asked each time
+                # one without any attributes of its own, or with one that
+                # fails, which core then finds too
                 log.debug('_listed_once: %s refused', id, exc_info=True)
                 continue
             if undo is not None:
                 undos.append(undo)
         yield
     finally:
-        for undo in undos:
+        # the last one first, a provider can be there twice
+        for undo in reversed(undos):
             undo()
 
 
 class _Listed(object):
     # A source without the names that can't be a zone's, core would fail for
-    # all of its zones. Those are kept apart.
+    # all of its zones. Those are kept apart. It says the same each time, also
+    # when the source doesn't.
 
     def __init__(self, source):
         self.id = source.id
-        self.invalid = []
+        # by what they're told as, with the name and what's wrong with it
+        self.invalid = {}
         self._source = source
         if hasattr(source, 'list_zones'):
             # core looks for it
-            self.list_zones = self._list_zones
+            self.list_zones = _once(self._list_zones)
 
     def _list_zones(self):
         ret = []
@@ -114,19 +147,27 @@ class _Listed(object):
             try:
                 self._check(name)
             except (IdnaError, ZoneError) as e:
-                self.invalid.append((name, e))
+                self.invalid[self._label(name)] = name, e
             else:
                 ret.append(name)
         return ret
 
+    def _label(self, name):
+        # one that isn't text can't be taken for a zone with the same text
+        if isinstance(name, str):
+            return name
+        return f'{name!r} ({type(name).__name__})'
+
     def _check(self, name):
         if name == '':
-            raise ZoneError(texts.LISTED_NAMELESS.format(source=self.id))
-        # core would take one with a * for a dynamic zone
-        if not isinstance(name, str) or name.startswith('*'):
+            raise ZoneError(texts.LISTED_NAMELESS, source=self.id)
+        if not isinstance(name, str):
             raise ZoneError(
-                texts.LISTED_INVALID.format(source=self.id, name=name)
+                texts.LISTED_NOT_TEXT, source=self.id, value=self._label(name)
             )
+        # core would take one with a * for a dynamic zone
+        if name.startswith('*'):
+            raise ZoneError(texts.LISTED_INVALID, source=self.id, name=name)
         idna_encode(name)
 
 
@@ -148,12 +189,13 @@ def _expand(manager):
         name: zones.pop(name) for name in list(zones) if name.startswith('*')
     }
     first = None
+    # each source once, a zone would get a later one's config when it's listed
+    # for that one and wasn't before
+    listed = {}
     for name, config in dynamic.items():
         if first is not None:
             failed[name] = ZoneError(
-                texts.NOT_EXPANDED.format(
-                    dynamic=first, error=_message(failed[first])
-                )
+                texts.NOT_EXPANDED, dynamic=first, error=_message(failed[first])
             )
             continue
         # One after the other like core does. That takes the rule out of the
@@ -161,11 +203,12 @@ def _expand(manager):
         rule = deepcopy(config)
         zones[name] = config
         try:
-            sources = [
-                _Listed(source)
-                # core private: _get_sources
-                for source in manager._get_sources(name, config, None)
-            ]
+            sources = []
+            # core private: _get_sources
+            for source in manager._get_sources(name, config, None):
+                if id(source) not in listed:
+                    listed[id(source)] = _Listed(source)
+                sources.append(listed[id(source)])
             # core private: _preprocess_zones, changes what it's given
             manager._preprocess_zones(zones, sources=sources)
         except Exception as e:
@@ -174,10 +217,10 @@ def _expand(manager):
             first = name
             continue
         for source in sources:
-            for invalid, e in source.invalid:
+            for label, (invalid, e) in source.invalid.items():
                 if not isinstance(invalid, str):
                     # core fails for one of these whichever ones it's for
-                    failed.setdefault(str(invalid), e)
+                    failed.setdefault(label, e)
                     continue
                 # whether it would have been one of this one's
                 only = SimpleNamespace(
@@ -219,9 +262,7 @@ def _not_found(name, zones, unknown):
     except Exception:
         # core has something to say about that
         return None
-    return ZoneError(
-        text.format(zone=name, dynamic=dynamic, error=_message(error))
-    )
+    return ZoneError(text, zone=name, dynamic=dynamic, error=_message(error))
 
 
 def each_zone_details(manager, names=()):
@@ -229,8 +270,7 @@ def each_zone_details(manager, names=()):
     The same as :func:`zone_details` for zones that core can't look up all at
     once. What's wrong with one doesn't keep it from finding the others. It
     takes a while for many zones, core goes through all of them for each one.
-    A source is asked for its zones once for each dynamic zone that it's for,
-    unless it remembers them.
+    A source is asked for its zones once.
 
     :param manager: Has the config that the zones are in.
     :type manager: octodns.manager.Manager

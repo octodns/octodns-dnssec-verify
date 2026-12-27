@@ -184,6 +184,14 @@ def escaped(text):
     return escaped_name(str(text).replace('\\', '\\\\'))
 
 
+def quoted(text):
+    '''
+    The same in quotes, for a name from the config: that can be empty and have
+    commas and quotes.
+    '''
+    return '"{}"'.format(escaped(text).replace('"', '\\"'))
+
+
 def escaped_name(name):
     '''
     The same for a name, which has its backslashes escaped as it is.
@@ -647,14 +655,9 @@ def _signature_details(writer, details):
         )
 
 
-def _provider(id):
-    # it can have a comma, or a quote
-    return '"{}"'.format(escaped(id).replace('"', '\\"'))
-
-
 def _provider_details(writer, details):
     for detail in details:
-        provider = _provider(detail.provider)
+        provider = quoted(detail.provider)
         if detail.error is None:
             yield writer.write(texts.PROVIDER_NOT_REPORTING, provider=provider)
         else:
@@ -674,7 +677,7 @@ def _provider_key_details(writer, details):
             _lookup(texts.PROVIDER_KEY_REASONS, reason),
             servers,
             keys=key_tag,
-            provider=provider and _provider(provider),
+            provider=None if provider is None else quoted(provider),
         )
 
 
@@ -920,7 +923,7 @@ def _provider_blockers(writer, blockers):
         yield writer.write(
             _lookup(texts.PROVIDER_BLOCKERS, blocker.reason),
             provider=', '.join(
-                map(_provider, (blocker.provider, *blocker.others))
+                map(quoted, (blocker.provider, *blocker.others))
             ),
             error=_error(blocker.error),
         )

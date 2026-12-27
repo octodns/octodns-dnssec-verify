@@ -9,7 +9,7 @@ from json import dumps
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if find_spec('octodns.dnssec') is None:
     # script/coverage still fails without it, nothing here can go unnoticed
@@ -508,8 +508,8 @@ class TestZoneDetails(TestCase):
             self.assertIs(own, source.list_zones)
 
     def test_refuses(self):
-        # one whose list_zones can't be replaced is asked each time, and all
-        # are left the way that they were
+        # one whose list_zones can't be put back exactly is asked by core and
+        # once more after that, and all are left the way that they were
         def zones(provider):
             return provider.asked_for_zones()
 
@@ -541,18 +541,48 @@ class TestZoneDetails(TestCase):
             def list_zones(self):
                 raise ValueError('no')
 
+        class Raises(PlainProvider):
+            def __getattr__(self, name):
+                if name == 'list_zones':
+                    raise ValueError('no')
+                raise AttributeError(name)
+
+        class Cached(PlainProvider):
+            # makes a new one when there's none yet
+            own = None
+
+            def get(self):
+                if self.own is None:
+                    names = zones(self)()
+                    self.own = lambda: names
+                return self.own
+
+            def set(self, value):
+                self.own = value
+
+            list_zones = property(get, set)
+
+        class Plain(PlainProvider):
+            def list_zones(self):
+                return zones(self)()
+
         for cls, times in (
             (ReadOnly, 2),
-            (Settable, 1),
-            (Slot, 1),
+            (Settable, 2),
+            (Slot, 2),
+            (Cached, 1),
             (Strict, 1),
+            (Plain, 1),
             (Fails, 0),
+            (Raises, 0),
         ):
             asked = []
+            names = ['one.org.']
 
             def list_zones():
-                asked.append(cls)
-                return ['one.org.']
+                # whether it has something of ours
+                asked.append('list_zones' in vars(provider))
+                return list(names)
 
             cls.asked_for_zones = lambda _: list_zones
             with self.subTest(cls), self.manager({'*': ORG}) as found:
@@ -565,21 +595,70 @@ class TestZoneDetails(TestCase):
                 with self.one_by_one(manager):
                     details = zone_details(manager)
                 self.assertEqual(
-                    before.keys() - {'own'}, vars(provider).keys() - {'own'}
+                    [times == 1 and cls is not Cached] * times, asked
                 )
-                if times:
-                    self.assertEqual(['one.org.'], [n for n, _, _ in details])
-                    self.assertIs(
-                        list_zones,
-                        (
-                            provider.asked_for_zones()
-                            if cls is Strict
-                            else provider.list_zones
-                        ),
-                    )
-                else:
+                if cls is Cached:
+                    # that's its own doing
+                    del provider.own
+                self.assertEqual(before, vars(provider))
+                if not times:
                     self.assertEqual({'*': 'no'}, self.errors(details))
-                self.assertEqual(times, len(asked))
+                    continue
+                self.assertEqual(['one.org.'], [n for n, _, _ in details])
+                # the next run sees what it has by then
+                names[:] = ['two.org.']
+                with self.one_by_one(manager):
+                    details = zone_details(manager)
+                self.assertEqual(['two.org.'], [n for n, _, _ in details])
+
+    def test_refuses_and_changes(self):
+        # One that's asked again when core failed. A zone that it only has later
+        # on doesn't get the config of a later dynamic zone.
+        for replies in (
+            [ValueError('no'), [], ['x.org.']],
+            [ValueError('no'), ValueError('no'), ['x.org.']],
+        ):
+            left = list(replies)
+
+            def list_zones():
+                reply = left.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+
+            class ReadOnly(PlainProvider):
+                pass
+
+            ReadOnly.list_zones = property(lambda _: list_zones)
+            both = {**ORG, 'targets': ['signer', 'other']}
+            with (
+                self.subTest(replies=replies),
+                self.manager(
+                    {'*.org.': {**both, 'glob': '*.org.'}, '*': OTHER}
+                ) as (manager, _, _),
+            ):
+                manager.providers['lister'] = ReadOnly('lister')
+                found = zone_details(manager)
+                self.assertNotIn('x.org.', [n for n, _, _ in found])
+                self.assertEqual([['x.org.']], left)
+
+    def test_two_ids(self):
+        # the same provider twice is left the way that it was
+        with self.manager({'a.example.': ON}) as (manager, _, _):
+            source = manager.providers['lister']
+            manager.providers['again'] = source
+            before = dict(vars(source))
+            zone_details(manager)
+            self.assertEqual(before, vars(source))
+
+    def test_error_lines(self):
+        # one with several lines is told in one
+        with self.manager({'*': ORG, '*.org.': ORG}) as (manager, _, _):
+            manager.providers['lister'].list_zones = Mock(
+                side_effect=ValueError('one\n  two')
+            )
+            errors = self.errors(zone_details(manager))
+        self.assertIn('one two', errors['*.org.'])
 
     def test_none_of_its_own(self):
         # that's put back too, it isn't the same as having none
@@ -593,7 +672,7 @@ class TestZoneDetails(TestCase):
     def test_not_a_name(self):
         # core fails for one of these whether or not the dynamic zone has a
         # rule that it could match
-        for odd in (None, 5):
+        for odd, label in ((None, 'None (NoneType)'), (5, '5 (int)')):
             for rule in ({}, {'glob': '*.org.'}, {'regex': 'org'}):
                 with (
                     self.subTest(odd=odd, rule=rule),
@@ -605,12 +684,12 @@ class TestZoneDetails(TestCase):
                         manager.dnssec_details()
                     found = zone_details(manager)
                     self.assertEqual(
-                        ['one.org.', str(odd)], [n for n, _, _ in found]
+                        ['one.org.', label], [n for n, _, _ in found]
                     )
                     self.assertEqual(
                         {
-                            str(odd): f'The source "lister" lists "{odd}", '
-                            'that\'s no name of a zone'
+                            label: f'The source "lister" lists {label}, that '
+                            'isn\'t text, so it\'s no name of a zone'
                         },
                         self.errors(found),
                     )
@@ -647,8 +726,10 @@ class TestZoneDetails(TestCase):
         with self.manager({}, [[*names, bad, 5]]) as (manager, _, _):
             before = shared(manager)
             found = zone_details(manager)
-            self.assertEqual([*expected, '5', bad], [n for n, _, _ in found])
-            self.assertEqual(['5', bad], list(self.errors(found)))
+            self.assertEqual(
+                [*expected, '5 (int)', bad], [n for n, _, _ in found]
+            )
+            self.assertEqual(['5 (int)', bad], list(self.errors(found)))
             self.assertEqual(before, manager.config['zones'])
 
     def test_odd_names(self):
@@ -656,13 +737,14 @@ class TestZoneDetails(TestCase):
         dot = 'missing ending dot'
         no_name = 'that\'s no name of a zone'
         nameless = 'a zone without a name'
+        not_text = 'that isn\'t text, so it\'s no name of a zone'
         for odd, error, in_config in (
             ('', nameless, True),
             ('*', no_name, False),
             ('*.org.', no_name, False),
-            (None, no_name, False),
-            (5, no_name, False),
-            (['one.org.'], no_name, False),
+            (None, not_text, False),
+            (5, not_text, False),
+            (['one.org.'], not_text, False),
             ('d\xe9 j\xe0.org.', 'Codepoint', False),
             ('xn--\xe9.org.', 'disallowed hyphens', False),
             ('plain', dot, True),
@@ -700,8 +782,11 @@ class TestZoneDetails(TestCase):
                     if error is None:
                         self.assertEqual({}, errors)
                     else:
-                        self.assertEqual([str(odd)], list(errors))
-                        self.assertIn(error, errors[str(odd)])
+                        label = odd
+                        if error == not_text:
+                            label = f'{odd!r} ({type(odd).__name__})'
+                        self.assertEqual([label], list(errors))
+                        self.assertIn(error, errors[label])
                     looked_up = {n for n, d, _ in found if d is not None}
                     self.assertLessEqual({*others}, looked_up)
                     if error is None:
@@ -716,12 +801,15 @@ class TestZoneDetails(TestCase):
                     )
 
     def test_same_odd_name(self):
-        # two that are written the same way are one result
-        with self.manager({'*': ORG}, [['5', 5, 'one.org.']]) as found:
+        # one that isn't text isn't taken for the zone that's written like it
+        with self.manager({'*': ORG}, [['5', 5, 5, 'one.org.']]) as found:
             manager, _, _ = found
-            self.assertEqual(
-                ['5', 'one.org.'], [n for n, _, _ in zone_details(manager)]
-            )
+            details = zone_details(manager)
+        self.assertEqual(
+            ['5', 'one.org.', '5 (int)'], [n for n, _, _ in details]
+        )
+        # the other one has an error of its own
+        self.assertEqual(['5', '5 (int)'], list(self.errors(details)))
 
     def test_named(self):
         # one that has nothing to do with a dynamic one that's wrong

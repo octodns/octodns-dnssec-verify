@@ -42,9 +42,6 @@ fully verified don't change the exit status.
 
 
 def _error(e):
-    if isinstance(e, ZoneError):
-        # it's told as it is, what's quoted in it is escaped later
-        return str(e)
     # some of dnspython's have several lines
     message = ' '.join(str(e).split())
     name = e.__class__.__name__
@@ -112,14 +109,13 @@ def _escape_logs():
     Logger.callHandlers = _call_handlers
 
 
-def _invalid_record(rdtype, record, source, e):
+def _invalid_record(rdtype, record, origin, e, **values):
     return ZoneError(
-        texts.INVALID_RECORD.format(
-            type=dns.rdatatype.to_text(rdtype),
-            record=record,
-            source=source,
-            error=_error(e),
-        )
+        texts.INVALID_RECORD.replace('{origin}', origin),
+        type=dns.rdatatype.to_text(rdtype),
+        record=record,
+        error=_error(e),
+        **values,
     )
 
 
@@ -127,8 +123,13 @@ def _provider_keys(details):
     try:
         return provider_keys(details)
     except InvalidRecordError as e:
-        source = texts.FROM_PROVIDER.format(provider=e.provider)
-        raise _invalid_record(e.rdtype, e.record, source, e.__cause__) from e
+        raise _invalid_record(
+            e.rdtype,
+            e.record,
+            texts.FROM_PROVIDER,
+            e.__cause__,
+            provider=e.provider,
+        ) from e
 
 
 def _check_parent_ds(records):
@@ -207,7 +208,12 @@ def check_zones(manager, zones, method, timeout):
             result = Result(zone, check_zone(zone, details, method, timeout))
         except Exception as e:
             log.debug('check_zones: zone=%s, failed', zone, exc_info=True)
-            result = Result(zone, error=_error(e))
+            result = Result(
+                zone,
+                error=(
+                    e.text if isinstance(e, ZoneError) else escaped(_error(e))
+                ),
+            )
         yield result
 
 

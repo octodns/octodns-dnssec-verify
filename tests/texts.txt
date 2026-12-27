@@ -921,19 +921,21 @@ SOURCE_NOT_FOUND
 CONFIG_NAMELESS
     'The config has a zone without a name'
 LISTED_NAMELESS
-    'The source "{source}" lists a zone without a name'
+    'The source {source} lists a zone without a name'
 LISTED_INVALID
-    'The source "{source}" lists "{name}", that\'s no name of a zone'
+    "The source {source} lists {name}, that's no name of a zone"
+LISTED_NOT_TEXT
+    "The source {source} lists {value}, that isn't text, so it's no name of a zone"
 NAMELESS
     '""'
 NOT_EXPANDED
     "Not expanded, because the dynamic zone {dynamic} comes before it and couldn't be: {error}"
 INVALID_RECORD
-    'the {type} record "{record}" from {source} isn\'t valid: {error}'
+    'the {type} record "{record}" from {origin} isn\'t valid: {error}'
 FROM_PARENT
     'the parent zone'
 FROM_PROVIDER
-    'your DNS provider ("{provider}")'
+    'your DNS provider ({provider})'
 ZONES_CHECKED
     'Zones: {found}.'
 NO_ZONES

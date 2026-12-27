@@ -5,7 +5,7 @@ signed.tests. Not verified
   There's nothing to compare the delegation with.
 
 [Not known] None of the nameservers that were asked gave a usable answer.
-  Either they don't work, or this computer can't reach them. There can be others that do work. The check sends DNS queries straight to each nameserver, on port 53 over UDP and TCP, and some networks block that.
+  Either they don't work, or this computer can't reach them, or their answers couldn't be used. There can be others that do work. The check sends DNS queries straight to each nameserver, on port 53 over UDP and TCP, and some networks block that.
   - Nameserver ns2.signed.tests. wasn't checked (couldn't look up all of its addresses: no answer, timed out).
   - Nameserver ns1.signed.tests. (10.3.0.1): at least one query got no usable answer (no answer, timed out).
 

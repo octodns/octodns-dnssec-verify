@@ -203,9 +203,9 @@ BY_SCOPE[none_answered][0]
 BY_SCOPE[none_answered][2]
     'None of the nameservers that were asked gave a usable answer'
 BY_SCOPE[they_dont_work][0]
-    "Either they don't work, and then the zone doesn't either, or this computer can't reach them."
+    "Either they don't work, and then the zone doesn't either, or this computer can't reach them<<or_unusable>>."
 BY_SCOPE[they_dont_work][2]
-    "Either they don't work, or this computer can't reach them. There can be others that do work."
+    "Either they don't work, or this computer can't reach them<<or_unusable>>. There can be others that do work."
 BY_SCOPE[none_serves][0]
     "If that's what resolvers get from all of them, the zone doesn't work."
 BY_SCOPE[none_serves][2]
@@ -274,6 +274,10 @@ EITHER[signature_valid][2]
     "A [[signature]] that a [[ds]] would depend on isn't valid yet."
 EITHER[signature_valid][3]
     "A [[signature]] that a [[ds]] would depend on isn't valid now."
+EITHER[or_unusable][0]
+    ''
+EITHER[or_unusable][1]
+    ", or their answers couldn't be used"
 EITHER[nothing_else][0]
     ''
 EITHER[nothing_else][1]

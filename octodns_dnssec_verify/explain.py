@@ -337,6 +337,9 @@ def _either(facts):
             lambda s: frozenset(map(str, s.observation.ns.rrset or ())),
         ),
         'one_unsigned': _differs(checked, lambda s: s.signed),
+        'or_unusable': any(
+            s.observation.status == NO_ANSWER for s in facts.servers
+        ),
         'provider_shows': provider_shows,
         'use_13': facts.ds == (),
         'use_sha256': facts.ds is not None,
@@ -390,7 +393,9 @@ class _Writer:
             self._terms[id] = True
             return _capital_at(template, match.start(), words)
 
-        template = _WORDS_RE.sub(by_facts, template)
+        # these can have others in them
+        while _WORDS_RE.search(template):
+            template = _WORDS_RE.sub(by_facts, template)
         template = _EACH_RE.sub(each, template)
         return _TERM_RE.sub(term, template).format(**values)
 

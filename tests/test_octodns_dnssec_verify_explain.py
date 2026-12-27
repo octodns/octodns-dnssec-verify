@@ -512,12 +512,19 @@ def change_texts(change):
     }
 
 
-def is_text(name):
-    source = ast.parse(Path(texts.__file__).read_text())
-    return any(
-        isinstance(node, ast.Assign) and node.targets[0].id == name
-        for node in source.body
-    )
+def is_text(name, source=None):
+    # whether it's one of the module's own, not one that it imports
+    names = set()
+    for node in ast.parse(source or Path(texts.__file__).read_text()).body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in getattr(node, 'targets', None) or [node.target]:
+                if not isinstance(target, ast.Name):
+                    raise AssertionError(
+                        f'line {node.lineno} of the texts, '
+                        f'{ast.unparse(target)}: put that in the table itself'
+                    )
+                names.add(target.id)
+    return name in names
 
 
 def all_texts():
@@ -1236,6 +1243,16 @@ class TestClaims(TestCase):
                 )
         unused = sorted({*paths} - {paths[i] for i in found})
         self.assertEqual(sorted(self.UNUSED), unused)
+        for path, why in self.UNUSED.items():
+            self.assertTrue(isinstance(why, str) and why.strip(), path)
+
+    def test_is_text(self):
+        source = "from x import A\nB = 'b'\nC: str = 'c'\nD = E = 'd'\n"
+        for name, expected in zip('ABCDEF', (False, *[True] * 4, False)):
+            self.assertEqual(expected, is_text(name, source), name)
+        with self.assertRaises(AssertionError) as raised:
+            is_text('B', f"{source}B['x'] = 'y'\n")
+        self.assertIn("line 5 of the texts, B['x']", str(raised.exception))
 
     #: The texts that nothing in evaluations has, and why.
     UNUSED = {
@@ -1243,9 +1260,11 @@ class TestClaims(TestCase):
         'DIGEST_TYPES[1]': 'it can be computed',
         'DIGEST_TYPES[2]': 'it can be computed',
         'DIGEST_TYPES[4]': 'it can be computed',
-        # what's told of keys is why a DS record that's used doesn't work
-        'KEY_PROBLEMS[forbidden-algorithm]': 'its DS record isn\'t used',
-        'KEY_PROBLEMS[unsupported-algorithm]': 'its DS record isn\'t used',
+        # A DS record for such a key isn't used either, that's what's told.
+        # With one that's used, for a key with the same key tag, it's looked
+        # up, but what's told is that the algorithm is another one.
+        'KEY_PROBLEMS[forbidden-algorithm]': 'that text doesn\'t have it',
+        'KEY_PROBLEMS[unsupported-algorithm]': 'that text doesn\'t have it',
         'MISSING': 'nothing is, that\'s what the tests above are for',
         'VERDICT_REASONS[delegation-unknown]': 'it comes first, that has a '
         'summary',
@@ -2410,6 +2429,19 @@ class TestExplain(TestCase):
             self.assertIn('ns2.signed.tests. (2001:db8::2)', text)
             self.assertNotIn('2001:db8::1', text)
 
+    def test_zone_doesnt_work(self):
+        # it's about the ones that were checked, whether or not they're signed
+        for servers, expected in (
+            (
+                (ns1(), unsigned(name=NS2, ns=BOTH)),
+                'so the zone doesn\'t work for people',
+            ),
+            ((ns1(), failed()), 'so the zone doesn\'t work there for people'),
+        ):
+            found = look_up(*servers, parent_ds=(OTHER_DS,))
+            self.assertEqual((verdict.FAILS_ON_ALL,), found.verdict.reasons)
+            self.assertIn(expected, explain(found).verdict.summary)
+
     def test_no_candidates(self):
         shared = {'delegation': Delegation(PARENT, [NS1], {}, True)}
         given = 'No DS record was given to check. Your DNS provider shows it.'
@@ -3173,6 +3205,39 @@ class TestObserved(observe_tests.ObserveTestCase):
             ),
             self.details(replies),
         )
+
+    def test_truncated(self):
+        # it can be reached, its answers just can't be used
+        _, replies = observe_tests.TestObserve.chained(self, 1)
+        replies[('10.9.0.0', ZONE, 'SOA')] = {
+            'aa': True,
+            'tc': True,
+            'tcp_tc': True,
+        }
+        seen, _, _, _ = self.observe(replies)
+        found = finding(verdict.evaluate(seen, (), NOW), 'nameservers-answer')
+        self.assertEqual(
+            'None of the zone\'s nameservers gave a usable answer.',
+            found.summary,
+        )
+        self.assertIn(
+            'or this computer can\'t reach them, or their answers couldn\'t be '
+            'used.',
+            found.meaning,
+        )
+        self.assertEqual(
+            (
+                'Nameserver n00.signed.tests. (10.9.0.0): at least one query '
+                'got no usable answer (SOA query: its answer was truncated '
+                'over TCP as well as UDP).',
+            ),
+            found.details,
+        )
+        # without any answer at all there's nothing that couldn't be used
+        replies[('10.9.0.0', ZONE, 'SOA')] = ConnectionRefusedError('no')
+        seen, _, _, _ = self.observe(replies)
+        found = finding(verdict.evaluate(seen, (), NOW), 'nameservers-answer')
+        self.assertIn('or this computer can\'t reach them. ', found.meaning)
 
     def test_unusable_answer(self):
         # it did answer, just not with anything that can be used

@@ -338,9 +338,10 @@ BY_SCOPE = {
         'asked',
         (
             'Either they don\'t work, and then the zone doesn\'t either, or '
-            'this computer can\'t reach them.',
+            'this computer can\'t reach them<<or_unusable>>.',
             None,
-            'Either they don\'t work, or this computer can\'t reach them. '
+            'Either they don\'t work, or this computer can\'t reach '
+            'them<<or_unusable>>. '
             'There can be others that do work.',
             None,
         ),
@@ -444,6 +445,8 @@ EITHER = {
         'A [[signature]] that a [[ds]] would depend on isn\'t valid yet.',
         'A [[signature]] that a [[ds]] would depend on isn\'t valid now.',
     ),
+    # one didn't answer or not with something usable, which one isn't known
+    'or_unusable': ('', ', or their answers couldn\'t be used'),
     # that the delegation can't be seen is all that's in the way
     'nothing_else': ('', 'Nothing else was found in the way. '),
 }

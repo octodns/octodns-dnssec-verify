@@ -31,7 +31,7 @@ from .validate import (
     Key,
     ServerFacts,
     Signature,
-    _matches,
+    ds_matches,
     signed_by,
 )
 
@@ -369,7 +369,7 @@ def _ds_on(name, ds, server):
     keys = [
         key
         for key in server.keys
-        if _matches(
+        if ds_matches(
             name,
             rdata.replace(key_tag=key.key_tag, algorithm=key.algorithm),
             key,

@@ -432,7 +432,19 @@ def _server(server, now):
     )
 
 
-def _matches(name, rdata, key):
+def ds_matches(name, rdata, key):
+    '''
+    :param name: The zone's name.
+    :type name: dns.name.Name
+    :param rdata: A DS record.
+    :type rdata: dns.rdtypes.ANY.DS.DS
+    :param key: A key it serves.
+    :type key: Key
+
+    :return: Whether the DS record is for that key, never when its digest type
+             can't be computed here.
+    :rtype: bool
+    '''
     if (rdata.key_tag, rdata.algorithm) != (key.key_tag, key.algorithm):
         return False
     digest = _DIGESTS.get(rdata.digest_type)
@@ -476,7 +488,7 @@ def _ds(name, parent_ds, servers):
                     DsMatch(server.observation, key)
                     for server in servers
                     for key in server.keys
-                    if _matches(name, rdata, key)
+                    if ds_matches(name, rdata, key)
                 ),
             )
         )

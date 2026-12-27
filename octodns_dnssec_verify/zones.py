@@ -134,7 +134,9 @@ class _Listed(object):
 
     def __init__(self, source):
         self.id = source.id
-        # by what they're told as, with the name and what's wrong with it
+        # the names and what's wrong with them, by the names or, for ones that
+        # aren't text, by which object it is and what it's told as. Nothing else
+        # tells those apart, others can be told as the same.
         self.invalid = {}
         self._source = source
         if hasattr(source, 'list_zones'):
@@ -147,15 +149,15 @@ class _Listed(object):
             try:
                 self._check(name)
             except (IdnaError, ZoneError) as e:
-                self.invalid[self._label(name)] = name, e
+                key = name
+                if not isinstance(name, str):
+                    key = id(name), self._label(name)
+                self.invalid[key] = name, e
             else:
                 ret.append(name)
         return ret
 
     def _label(self, name):
-        # one that isn't text can't be taken for a zone with the same text
-        if isinstance(name, str):
-            return name
         return f'{name!r} ({type(name).__name__})'
 
     def _check(self, name):
@@ -173,8 +175,9 @@ class _Listed(object):
 
 def _expand(manager):
     # The zones with the ones that dynamic zones stand for in place of those,
-    # what went wrong by the names of what it did for, and the first dynamic zone
-    # that it did for, if any. The config is left as it is.
+    # what went wrong by the names of what it did for, or by the keys that
+    # _Listed has for ones that aren't text, and the first dynamic zone that it
+    # did for, if any. The config is left as it is.
     #
     # A zone belongs to the first dynamic zone that's for it. So once it isn't
     # known which zones one is for, the later ones can't be expanded either:
@@ -217,10 +220,10 @@ def _expand(manager):
             first = name
             continue
         for source in sources:
-            for label, (invalid, e) in source.invalid.items():
+            for key, (invalid, e) in source.invalid.items():
                 if not isinstance(invalid, str):
                     # core fails for one of these whichever ones it's for
-                    failed.setdefault(label, e)
+                    failed.setdefault(key, e)
                     continue
                 # whether it would have been one of this one's
                 only = SimpleNamespace(
@@ -265,6 +268,16 @@ def _not_found(name, zones, unknown):
     return ZoneError(text, zone=name, dynamic=dynamic, error=_message(error))
 
 
+def _not_taken(label, taken):
+    # each result needs a name of its own
+    i = 1
+    name = label
+    while name in taken:
+        i += 1
+        name = f'{label} ({i})'
+    return name
+
+
 def each_zone_details(manager, names=()):
     '''
     The same as :func:`zone_details` for zones that core can't look up all at
@@ -306,10 +319,15 @@ def each_zone_details(manager, names=()):
     finally:
         manager.config['zones'] = configured
     if not names:
-        found = {name for name, _, _ in ret}
-        ret += (
-            (name, None, e) for name, e in failed.items() if name not in found
-        )
+        # none that failed is in there, core has no config with such a name
+        taken = {*failed, *(name for name, _, _ in ret)}
+        for key, e in failed.items():
+            name = key
+            if not isinstance(key, str):
+                _, label = key
+                name = _not_taken(label, taken)
+                taken.add(name)
+            ret.append((name, None, e))
     return ret
 
 

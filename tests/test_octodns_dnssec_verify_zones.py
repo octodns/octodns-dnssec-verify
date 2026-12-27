@@ -547,6 +547,15 @@ class TestZoneDetails(TestCase):
                     raise ValueError('no')
                 raise AttributeError(name)
 
+        class Keeps(PlainProvider):
+            # has one of its own from when it's first looked for
+            def __getattr__(self, name):
+                if name != 'list_zones':
+                    raise AttributeError(name)
+                names = zones(self)()
+                self.list_zones = lambda: names
+                return self.list_zones
+
         class Cached(PlainProvider):
             # makes a new one when there's none yet
             own = None
@@ -571,6 +580,7 @@ class TestZoneDetails(TestCase):
             (Settable, 2),
             (Slot, 2),
             (Cached, 1),
+            (Keeps, 1),
             (Strict, 1),
             (Plain, 1),
             (Fails, 0),
@@ -595,7 +605,7 @@ class TestZoneDetails(TestCase):
                 with self.one_by_one(manager):
                     details = zone_details(manager)
                 self.assertEqual(
-                    [times == 1 and cls is not Cached] * times, asked
+                    [times == 1 and cls not in (Cached, Keeps)] * times, asked
                 )
                 if cls is Cached:
                     # that's its own doing
@@ -810,6 +820,47 @@ class TestZoneDetails(TestCase):
         )
         # the other one has an error of its own
         self.assertEqual(['5', '5 (int)'], list(self.errors(details)))
+
+    def test_same_labels(self):
+        # ones that are told the same way each have a result and their error
+        class Odd(object):
+            def __repr__(self):
+                return 'd\xe9 j'
+
+        first, second = Odd(), Odd()
+        for listed, expected in (
+            (['5 (int)', 5, 'one.org.'], ['5 (int)', '5 (int) (2)']),
+            ([5, '5 (int)', 'one.org.', 5], ['5 (int)', '5 (int) (2)']),
+            (
+                # the next one is taken as well
+                [5, 'one.org.', '5 (int)', '5 (int) (2)', '*5 (int)'],
+                ['5 (int)', '5 (int) (2)', '5 (int) (3)', '*5 (int)'],
+            ),
+            (
+                # two that aren't the same, and text that only failed here
+                [first, 'one.org.', second, first, 'd\xe9 j (Odd)'],
+                ['d\xe9 j (Odd)', 'd\xe9 j (Odd) (2)', 'd\xe9 j (Odd) (3)'],
+            ),
+        ):
+            with (
+                self.subTest(listed=listed),
+                self.manager({'*': ORG}) as (manager, _, _),
+            ):
+                manager.providers['lister'].list_zones = lambda: listed
+                found = zone_details(manager)
+                names = [n for n, _, _ in found]
+                self.assertEqual(sorted(['one.org.', *expected]), sorted(names))
+                errors = self.errors(found)
+                self.assertEqual({*expected}, {*errors})
+                not_text = [
+                    name
+                    for name in names
+                    if 'isn\'t text' in errors.get(name, '')
+                ]
+                self.assertEqual(
+                    len({id(o) for o in listed if not isinstance(o, str)}),
+                    len(not_text),
+                )
 
     def test_named(self):
         # one that has nothing to do with a dynamic one that's wrong

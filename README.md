@@ -170,7 +170,7 @@ Zones that are `pending`, `insecure`, `undelegated`, or `unverified` don't chang
 - `first_ds`: Whether the zone is ready for its first DS record, with `go`, `reasons`, `summary`, `meaning`, `records`, `details`, and `notes`. It's `null` if the parent zone has a DS record already. It's also `null` if octoDNS gets no DS record from your DNS provider and knows of nothing at the provider that's in the way of one. If it does know of something, such as that the provider isn't signing the zone, `go` is `false` and `details` says what, even without any keys.
 - `glossary`: The terms that the texts use and what they mean.
 
-Zones are listed by their IDNA-encoded names. A name that isn't in the config is listed the way you gave it. All names and texts are escaped so that they're safe to print: a control character becomes a backslash and its decimal code, such as `\027`, and a backslash in a zone name or an error is doubled.
+Zones are listed by their IDNA-encoded names. A name that isn't in the config is listed the way you gave it. If a source lists something that isn't text, its key has the type too, such as `None (NoneType)`, and a number if there's already a key like that. All names and texts are escaped so that they're safe to print: a control character becomes a backslash and its decimal code, such as `\027`, and a backslash in a zone name or an error is doubled.
 
 In scripts, go by `status`, `reasons`, `check`, `code`, and `go`. The texts can change. With `--brief`, zones only have `error` and `verdict`.
 

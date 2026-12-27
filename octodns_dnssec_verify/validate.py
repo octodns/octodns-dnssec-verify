@@ -117,10 +117,11 @@ DS_DIGEST_TYPE = 'ds-digest-type'
 NOT_ANSWERED = 'not-answered'
 #: UNKNOWN, it takes a signature that can't be checked here.
 SIGNATURE_UNVERIFIABLE = 'signature-unverifiable'
-#: UNKNOWN, not all of the signatures over its DNSKEY and SOA records were
-#: checked, for :data:`MAX_SIGNATURES` or :data:`MAX_KEYS`. That's so even when
-#: those that were are enough to validate it, a validator with such limits may
-#: check others first and give up.
+#: UNKNOWN, not all of the current signatures over its DNSKEY and SOA records
+#: were checked, for :data:`MAX_SIGNATURES` or :data:`MAX_KEYS`. That's so even
+#: when those that were are enough to validate it, a validator with such limits
+#: may check others first and give up. Ones that aren't current don't matter,
+#: validators discard those without checking them.
 CHECK_LIMIT = 'check-limit'
 #: FAILS, its SOA or DNSKEY records are missing or aren't signed at all.
 UNSIGNED = 'unsigned'
@@ -552,7 +553,10 @@ def _server_chain(server, ds, unknown_digest_type=False):
     if soa == INVALID:
         return Chain(FAILS, SOA_SIGNATURE)
     # whatever wasn't checked can't undo the failures above
-    if any(s.limited for s in server.dnskey_signatures + server.soa_signatures):
+    if any(
+        s.current and s.limited
+        for s in server.dnskey_signatures + server.soa_signatures
+    ):
         return Chain(UNKNOWN, CHECK_LIMIT)
     if UNVERIFIABLE in (dnskey, soa):
         return Chain(UNKNOWN, SIGNATURE_UNVERIFIABLE)

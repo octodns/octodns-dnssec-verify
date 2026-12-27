@@ -745,16 +745,17 @@ class TestLimits(ValidateTestCase):
         self.assert_chain((VALIDATES,), facts)
 
     def test_expired_last(self):
-        # the current one is checked first, not that it's enough when others
-        # weren't
-        for count, expected in (
-            (MAX_SIGNATURES - 1, (VALIDATES,)),
-            (MAX_SIGNATURES, (UNKNOWN, CHECK_LIMIT)),
-        ):
-            others = self.bad(self.good, count, '20260102000000')
-            facts = self.validate(self.server([*others, self.good]), self.ds)
-            self.assertEqual(VALID, facts.servers[0].soa_signatures[0].result)
-            self.assert_chain(expected, facts)
+        # the current one is checked first, and that expired ones weren't is
+        # no matter, validators don't check those
+        others = self.bad(self.good, MAX_SIGNATURES + 1, '20260102000000')
+        facts = self.validate(self.server([*others, self.good]), self.ds)
+        signatures = facts.servers[0].soa_signatures
+        self.assertEqual(VALID, signatures[0].result)
+        self.assertEqual(
+            [False] * MAX_SIGNATURES + [True, True],
+            [s.limited for s in signatures],
+        )
+        self.assert_chain((VALIDATES,), facts)
 
     def test_expired_not_checked(self):
         # all of them expired, that's a failure whether they check out or not

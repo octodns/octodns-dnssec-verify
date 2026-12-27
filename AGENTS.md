@@ -1,0 +1,31 @@
+# Developer Agent Guide for octoDNS DNSSEC Verify
+
+This repository contains the DNSSEC verification add-on module for octoDNS. It verifies the DNSSEC state of zones and helps users enable and change DNSSEC safely.
+
+> [!IMPORTANT]
+> **Core Workflow and Guidelines**
+>
+> All agents working on this repository must read and follow the general instructions and workflow guidelines defined in the core octoDNS `AGENTS.md` file.
+> - **Local check**: Look for the file at `../octodns/AGENTS.md`.
+> - **Remote check**: If the local file is not available, fetch it from GitHub: [octoDNS Core AGENTS.md](https://github.com/octodns/octodns/raw/refs/heads/main/AGENTS.md).
+>
+> You must align your code structure, style, pull request guidelines, and overall development workflows with the instructions specified there.
+
+## Repository & Module Information
+
+- **Package**: [octodns_dnssec_verify/](octodns_dnssec_verify/). It currently holds only the version.
+- **Non-provider nature**: This module is not a DNS provider. It doesn't manage zones, plan changes, or apply records.
+
+## Development & Testing
+
+- **Setup**: Run `./script/bootstrap` to create a virtual environment, install the pinned requirements, and install the pre-commit hook.
+- **Tests**: Run `./script/test`. Test files live in [tests/](tests/) and are named after the source file they cover.
+- **Coverage**: Run `./script/coverage`. It requires 100% line and branch coverage and doesn't allow `# pragma: no cover`.
+- **Lint and format**: Run `./script/lint` and `./script/format`.
+- **Requirements**: After changing dependencies in `pyproject.toml`, run `./script/update-requirements` to regenerate `requirements.txt`.
+
+## Key Constraints & Behaviors
+
+- **Python version**: Targets Python `>=3.10`.
+- **Network**: Tests run with sockets disabled (`pytest-socket`). Mock all DNS queries.
+- **Formatting**: `black` (version `>=26.0.0,<27.0.0`) and `isort` enforce formatting.

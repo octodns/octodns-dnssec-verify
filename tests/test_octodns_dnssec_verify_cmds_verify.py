@@ -213,6 +213,18 @@ class TestOutput(CommandTestCase):
             _, out, _ = self.run_main('--output-format', 'json')
             self.assertEqual({'zones': {}, 'glossary': {}}, loads(out))
 
+    def test_readme(self):
+        # its examples are real output
+        readme = (HERE.parent / 'README.md').read_text()
+        for language, name in (('text', 'verify.txt'), ('json', 'verify.json')):
+            known = (OUTPUT / name).read_text().splitlines()
+            _, *blocks = readme.split(f'```{language}\n')
+            self.assertTrue(blocks)
+            for block in blocks:
+                for line in block.split('```')[0].splitlines():
+                    if line.strip() != '...':
+                        self.assertIn(line, known)
+
 
 class TestZones(CommandTestCase):
     def zones_asked(self, *args):

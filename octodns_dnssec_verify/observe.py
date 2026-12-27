@@ -18,10 +18,11 @@ import dns.rdataclass
 import dns.rdatatype
 import dns.rrset
 
-from octodns.dnssec import EDNS_PAYLOAD, QUERY_TIMEOUT
 from octodns.idna import idna_decode
 
 from .lookup import (
+    EDNS_PAYLOAD,
+    QUERY_TIMEOUT,
     Delegation,
     NotDelegatedError,
     find_delegation,
@@ -164,9 +165,10 @@ class ZoneObservation:
     delegation_error: dns.exception.DNSException | None = None
     #: One for each address of each nameserver.
     servers: tuple[ServerObservation, ...] = ()
-    #: Why no address is known for a nameserver, so that there's nothing in
-    #: :attr:`servers` for it. May quote DNS answers, escape it before showing
-    #: it.
+    #: Why a nameserver's own addresses aren't known. The addresses in the
+    #: parent's glue, if any, are in :attr:`servers` all the same, but it may
+    #: have others that were never asked. May quote DNS answers, escape it
+    #: before showing it.
     nameserver_errors: Mapping[dns.name.Name, str] = field(default_factory=dict)
     #: Whether anything wasn't checked because the zone's time ran out.
     budget_exhausted: bool = False
@@ -361,15 +363,13 @@ def observe(zone_name, method='resolver', budget=None):
                 budget.check()
                 found = nameserver_addresses(zone_name, ns_name, method)
             except dns.exception.DNSException as e:
+                nameserver_errors[ns_name] = (
+                    f'couldn\'t look up its addresses: {_error(e)}'
+                )
+            else:
+                addresses.extend(a for a in found if a not in addresses)
                 if not addresses:
-                    nameserver_errors[ns_name] = (
-                        f'couldn\'t look up its addresses: {_error(e)}'
-                    )
-                    continue
-                found = []
-            addresses.extend(a for a in found if a not in addresses)
-            if not addresses:
-                nameserver_errors[ns_name] = 'it has no addresses'
+                    nameserver_errors[ns_name] = 'it has no addresses'
             # once the time has run out each is recorded as unchecked
             for address in addresses:
                 servers.append(

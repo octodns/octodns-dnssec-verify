@@ -96,7 +96,26 @@ def delegated(glue):
     }
 
 
-TWO_GLUED = delegated({NS1: [ADDR1], NS2: [ADDR2]})
+def addresses(name, v4=None):
+    # the TLD answers for a nameserver's addresses itself, it has an IPv4 one
+    # or none at all
+    name = str(name)
+    return {
+        **to_tests(name, 'A'),
+        **to_tests(name, 'AAAA'),
+        (TLD, name, 'A'): {
+            'aa': True,
+            'answer': [rrset(name, 'A', v4)] if v4 else [],
+        },
+        (TLD, name, 'AAAA'): {'aa': True},
+    }
+
+
+TWO_GLUED = {
+    **delegated({NS1: [ADDR1], NS2: [ADDR2]}),
+    **addresses(NS1, ADDR1),
+    **addresses(NS2, ADDR2),
+}
 
 
 class Clock(object):
@@ -161,6 +180,7 @@ class TestObserve(ObserveTestCase):
         # root
         replies = {
             **delegated({NS1: [ADDR1, ADDR1_6], ELSEWHERE: []}),
+            **addresses(NS1, ADDR1),
             (ROOT, str(ELSEWHERE), 'A'): dns_referral(
                 'example.', ['ns.example.'], {'ns.example.': [EXAMPLE]}
             ),
@@ -408,12 +428,21 @@ class TestObserve(ObserveTestCase):
         )
         self.assert_statuses([(NS1, ADDR1, OK), (NS1, ADDR1_6, OK)], seen)
 
-        # the lookup fails, the glue is still used, without an error
+        # the lookup fails, the glue is still used and the error's noted, there
+        # may be addresses that weren't asked
         seen, _, _, _ = self.observe(
             replies,
             'resolver',
             {**RESOLVE, (str(NS1), 'A'): dns.exception.Timeout()},
         )
+        self.assert_statuses([(NS1, ADDR1, OK)], seen)
+        self.assertEqual(
+            {NS1: 'couldn\'t look up its addresses: no answer, timed out'},
+            seen.nameserver_errors,
+        )
+
+        # it has none of its own, those in the glue are all there are
+        seen, _, _, _ = self.observe(replies, 'resolver', RESOLVE)
         self.assert_statuses([(NS1, ADDR1, OK)], seen)
         self.assertEqual({}, seen.nameserver_errors)
 
@@ -436,17 +465,12 @@ class TestObserve(ObserveTestCase):
         )
 
         # it has no addresses, its lookups say so
-        for rdtype in ('A', 'AAAA'):
-            replies.update(to_tests(str(NS3), rdtype))
-            replies[(TLD, str(NS3), rdtype)] = {'aa': True}
+        replies.update(addresses(NS3))
         seen, _, _, _ = self.observe(replies)
         self.assertEqual({NS3: 'it has no addresses'}, seen.nameserver_errors)
 
         # it has one, it's asked too
-        replies[(TLD, str(NS3), 'A')] = {
-            'aa': True,
-            'answer': [rrset(str(NS3), 'A', '10.3.0.3')],
-        }
+        replies.update(addresses(NS3, '10.3.0.3'))
         replies.update(signed_server('10.3.0.3'))
         seen, _, _, _ = self.observe(replies)
         self.assertEqual({}, seen.nameserver_errors)
@@ -565,7 +589,7 @@ class TestBudget(ObserveTestCase):
 
     def test_during_delegation(self):
         # finding the delegation isn't interrupted, nothing's asked after it:
-        # glue addresses are unchecked, a nameserver without any is listed
+        # glue addresses are unchecked, and no nameserver's own are known
         budget = Budget(10)
         seen, servers, _, logs = self.observe(
             {
@@ -587,7 +611,10 @@ class TestBudget(ObserveTestCase):
             seen.servers,
         )
         self.assertEqual(
-            {ELSEWHERE: f'couldn\'t look up its addresses: {self.ran_out}'},
+            {
+                name: f'couldn\'t look up its addresses: {self.ran_out}'
+                for name in (ELSEWHERE, NS1)
+            },
             seen.nameserver_errors,
         )
         self.assertTrue(seen.budget_exhausted)
@@ -636,7 +663,7 @@ class TestBudget(ObserveTestCase):
             partial.error,
         )
         self.assertIsNone(seen.servers[2].soa)
-        self.assertEqual([NS3], list(seen.nameserver_errors))
+        self.assertEqual([NS2, NS3], list(seen.nameserver_errors))
         self.assertTrue(seen.budget_exhausted)
         self.assertNotIn(ADDR2, [a for _, a, _, _ in servers.asked])
 

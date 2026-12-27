@@ -1,10 +1,8 @@
 signed.tests. Not verified
-  Validating resolvers accept the zone from every nameserver that was checked, but the parent zone may list others.
+  Validating resolvers accept the zone from every nameserver that was checked. Nameservers of the parent zone serve this zone too, so it couldn't be seen whether the parent zone lists others for it. That's a limit of this check, not a sign of a problem.
 
-[Not known] Some nameservers of the parent zone serve this zone too, so the delegation couldn't be seen.
-  Those answer with the zone's own NS records instead. Any others may list different nameservers for the zone, which weren't checked.
-  - The NS records for the parent zone itself couldn't be looked up one level above it, so it may have more nameservers than were found.
-  - Nameserver ns3.signed.tests. of the parent zone isn't known to serve the zone at every address, or to list the same nameservers for the parent zone (it doesn't serve the zone).
+[Note] Nameservers of the parent zone serve this zone too, so the delegation couldn't be seen.
+  They answer with the zone's own NS records instead. That's common when a zone is on the same nameservers as its parent zone, and it isn't a sign of a problem. It limits this check: if the parent zone lists other nameservers for the zone, those weren't checked.
 
 [OK] The parent zone has 1 DS record for the zone.
   - 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4

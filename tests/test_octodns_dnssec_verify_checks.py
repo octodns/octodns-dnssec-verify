@@ -102,7 +102,6 @@ from octodns_dnssec_verify.checks import (
     SAME,
     SHA1_DIGEST,
     SHARED,
-    SHARED_UNSEEN,
     SIGNATURE_INVALID,
     SIGNATURE_NOT_CURRENT,
     SKIPPED,
@@ -710,24 +709,10 @@ class TestDelegation(ChecksTestCase):
         self.assert_finding(PASSED, MATCHES, found['delegation'])
 
     def test_shared(self):
-        # all of the parent's servers serve the zone too
-        delegation = Delegation(
-            PARENT, [NS1, NS2], {}, True, [NS1], True, good().address
-        )
-        found, _ = self.run_checks(delegation=delegation)
-        self.assert_finding(INFO, SHARED, found['delegation'])
-        # one isn't known to
-        found, _ = self.run_checks(
-            delegation=delegation, parent_errors={NS3: 'nope'}
-        )
-        check = found['delegation']
-        self.assert_finding(SKIPPED, SHARED_UNSEEN, check, [NAMESERVER_ERROR])
-        self.assertEqual(NS3, check.details[0].name)
-        # it isn't known what they are
         found, _ = self.run_checks(
             delegation=Delegation(PARENT, [NS1, NS2], {}, True)
         )
-        self.assert_finding(SKIPPED, SHARED_UNSEEN, found['delegation'])
+        self.assert_finding(INFO, SHARED, found['delegation'])
 
     def test_no_apex_ns(self):
         found, _ = self.run_checks(good(ns=Answer()), ns2(ns=None))

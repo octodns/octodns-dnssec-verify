@@ -104,7 +104,8 @@ class Addresses(namedtuple('Addresses', ('addresses', 'error'))):
 class _DelegationLookup(_IterativeLookup):
     '''
     Adds finding a zone's delegation to core's iterative lookup, which on its
-    own follows referrals past it, to the zone's own servers.
+    own follows referrals past it, to the zone's own servers, and past zones
+    that a server doesn't mention.
     '''
 
     # core private: overrides _log, called by the methods it inherits
@@ -123,10 +124,18 @@ class _DelegationLookup(_IterativeLookup):
         Find a zone's delegation, the nameservers its parent's servers refer
         it to.
 
+        A server that's authoritative for several zones on the way to
+        ``name`` answers from the closest one, or refers to the cut below it,
+        without a sign of the zones it skipped. So rather than following
+        referrals for ``name`` itself, each of its ancestors below the
+        starting zone is asked about, from the top, at the servers of the
+        closest zone found so far. That's one query for each, and one for
+        ``name``, when the first server asked answers.
+
         :param name: The zone's name, not the root's.
         :type name: dns.name.Name
-        :param start: Where to start instead of the root servers, a zone and
-                      its servers' addresses.
+        :param start: Where to start instead of the root servers, a zone above
+                      ``name`` and its servers' addresses.
         :type start: tuple(dns.name.Name, list[str]) or None
 
         :return: The delegation.
@@ -136,7 +145,35 @@ class _DelegationLookup(_IterativeLookup):
                  ``name`` isn't delegated.
         :raises dns.exception.DNSException: When no delegation can be found.
         '''
-        zone, response, ns_names = self._from_parent(name, start)
+        if start is None:
+            start = (
+                dns.name.root,
+                [server[1] for server in ROOT_SERVERS]
+                + [server[2] for server in ROOT_SERVERS],
+            )
+        zone, servers = start
+        servers = iter(servers)
+        referrals = 0
+        for n in range(len(zone) + 1, len(name)):
+            ancestor = name.split(n)[1]
+            servers, response, ns_names = self._ask(ancestor, zone, servers)
+            if ns_names is not None:
+                if referrals >= MAX_REFERRALS:
+                    raise DsLookupError(
+                        f'gave up on {name} NS after {MAX_REFERRALS} referrals'
+                    )
+                referrals += 1
+                # core private: _addresses
+                servers = self._addresses(ns_names, zone, response, 0)
+                zone = ancestor
+            elif _answer(response, ancestor, dns.rdatatype.NS):
+                # the same servers serve it
+                zone = ancestor
+            # Otherwise it isn't a zone. That goes for NXDOMAIN too, without
+            # concluding that there's nothing below it: some servers wrongly
+            # answer that for a name that only has names below it. When
+            # there really is nothing the answer for name says so as well.
+        _, response, ns_names = self._ask(name, zone, servers)
         if ns_names is not None:
             glue = {}
             for rrset in response.additional:
@@ -175,118 +212,65 @@ class _DelegationLookup(_IterativeLookup):
             True,
         )
 
-    def _from_parent(self, name, start):
+    def _ask(self, name, zone, servers):
         '''
-        Ask the servers for ``name``'s parent zone for its NS records.
-
-        A server that's authoritative for several zones on the way to
-        ``name`` answers from the closest one, or refers to the cut below it,
-        without a sign of the zones it skipped. So when there are names
-        between the zone it's known to serve and ``name``, each is asked
-        about, from the top, to find the ones that are zones. That's one query
-        for each, and one more for ``name`` when there's a closer zone.
-
-        :return: The parent zone, its servers' response and, when that's the
-                 referral to ``name``, its nameserver names, None when it's an
-                 authoritative response.
-        '''
-        if start is None:
-            start = (
-                dns.name.root,
-                [server[1] for server in ROOT_SERVERS]
-                + [server[2] for server in ROOT_SERVERS],
-            )
-        first, servers = start
-        first, servers, response, ns_names = self._walk(
-            name, first, iter(servers)
-        )
-        zone = first
-        for n in range(len(first) + 1, len(name)):
-            ancestor = name.split(n)[1]
-            zone, servers, answer, cut_ns_names = self._walk(
-                ancestor, zone, servers
-            )
-            if cut_ns_names is not None:
-                # core private: _addresses
-                servers = self._addresses(cut_ns_names, zone, answer, 0)
-                zone = ancestor
-            elif _answer(answer, ancestor, dns.rdatatype.NS):
-                # the same servers serve it
-                zone = ancestor
-        if zone != first:
-            zone, _, response, ns_names = self._walk(name, zone, servers)
-        return zone, response, ns_names
-
-    def _walk(self, name, zone, servers):
-        '''
-        Follow referrals from ``zone``'s servers to the referral to ``name``
-        itself, or to an authoritative response to an NS query for it if that
-        comes first. It's core's ``query``, which can't start elsewhere or
-        stop at the referral.
+        Ask ``zone``'s servers for ``name``'s NS records, until one refers to
+        ``name`` itself or answers with authority. A referral to anywhere else
+        isn't usable, it would skip names that haven't been found to be zones.
 
         :param servers: An iterator of the zone's servers' addresses.
 
-        :return: The last zone it was referred to, an iterator of its servers'
-                 addresses, starting with the one that answered, its response
-                 and, for the referral to ``name``, its nameserver names, None
-                 for an authoritative response.
+        :return: An iterator of the zone's servers' addresses, starting with
+                 the one that answered, its response and, when that's the
+                 referral to ``name``, its nameserver names, None when it's an
+                 authoritative response.
         '''
         query = dns.message.make_query(
             name, dns.rdatatype.NS, use_edns=0, payload=EDNS_PAYLOAD
         )
         query.flags &= ~dns.flags.RD
-        for _ in range(MAX_REFERRALS):
-            referral = None
-            # core private: _responses
-            for address, response in self._responses(query, servers):
-                aa = response.flags & dns.flags.AA
-                rcode = response.rcode()
-                if aa and rcode in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
-                    self._log(
-                        '%s, for %s, answered %s NS: %s',
-                        address,
-                        zone,
-                        name,
-                        dns.rcode.to_text(rcode),
-                    )
-                    return zone, chain([address], servers), response, None
-                if aa:
-                    why = f'authoritative {dns.rcode.to_text(rcode)}'
-                else:
-                    # core private: _referral
-                    referral, why = self._referral(
-                        name, dns.rdatatype.NS, zone, response
-                    )
-                if referral:
-                    break
+        # core private: _responses
+        for address, response in self._responses(query, servers):
+            aa = response.flags & dns.flags.AA
+            rcode = response.rcode()
+            if aa and rcode in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN):
                 self._log(
-                    'unusable response from %s, for %s, to %s NS: %s',
+                    '%s, for %s, answered %s NS: %s',
                     address,
                     zone,
                     name,
-                    why,
+                    dns.rcode.to_text(rcode),
                 )
-            if referral is None:
-                raise DsLookupError(
-                    f'no usable response from the servers for {zone} to '
-                    f'{name} NS'
+                return chain([address], servers), response, None
+            if aa:
+                why = f'authoritative {dns.rcode.to_text(rcode)}'
+            else:
+                # core private: _referral
+                referral, why = self._referral(
+                    name, dns.rdatatype.NS, zone, response
                 )
-            cut, ns_names = referral
+                if referral:
+                    cut, ns_names = referral
+                    if cut == name:
+                        self._log(
+                            '%s, for %s, referred %s NS to %s: %s',
+                            address,
+                            zone,
+                            name,
+                            cut,
+                            ', '.join(n.to_text() for n in ns_names),
+                        )
+                        return chain([address], servers), response, ns_names
+                    why = f'a referral to {cut} rather than {name}'
             self._log(
-                '%s, for %s, referred %s NS to %s: %s',
+                'unusable response from %s, for %s, to %s NS: %s',
                 address,
                 zone,
                 name,
-                cut,
-                ', '.join(n.to_text() for n in ns_names),
+                why,
             )
-            if cut == name:
-                return zone, chain([address], servers), response, ns_names
-            # core private: _addresses
-            servers = self._addresses(ns_names, zone, response, 0)
-            zone = cut
         raise DsLookupError(
-            f'gave up on {name} NS after {MAX_REFERRALS} referrals'
+            f'no usable response from the servers for {zone} to {name} NS'
         )
 
 
@@ -379,9 +363,15 @@ def find_delegation(zone_name, method='resolver'):
     directly, without recursion.
 
     Servers for a zone further up may serve the zone, or its parent, as well,
-    that doesn't make them the parent's. Each name between the closest zone
-    known and the zone is checked for being a zone, so what's returned or
-    raised is about the zone's actual parent.
+    that doesn't make them the parent's. So each name between the zone the
+    lookup starts from and this one is checked for being a zone, from the top,
+    and what's returned or raised is what the servers for the closest one
+    said. When one of them can't be checked the lookup fails.
+
+    That's as seen by the servers asked: when a zone's servers also serve the
+    zone below it, their copy is taken to be the one in use. With
+    ``resolver`` the lookup starts from the closest ancestor the system's
+    resolver has NS records for, and relies on it for that.
 
     :param zone_name: The zone's (IDNA encoded) name.
     :type zone_name: str

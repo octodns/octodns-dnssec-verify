@@ -2,6 +2,7 @@
 #
 #
 
+from collections import Counter
 from dataclasses import FrozenInstanceError, replace
 from importlib.util import find_spec
 from itertools import combinations_with_replacement, product
@@ -78,6 +79,7 @@ from octodns_dnssec_verify.validate import (
     UNSIGNED,
     UNSUPPORTED_ALGORITHM,
     VALIDATES,
+    ServerFacts,
     soa_signatures,
 )
 from octodns_dnssec_verify.verdict import (
@@ -711,6 +713,49 @@ class TestVerdict(TestCase):
         self.assert_verdict(PENDING, (), {'parent-ds'}, found)
         self.assertIsNone(found.verdict.closest)
 
+    def test_pending_work(self):
+        # Many servers that have nothing in common, which is the most work
+        # there can be: each key that signs is for one candidate
+        count = 32
+        keys = 8
+        servers = []
+        for i in range(count):
+            zsk = make_key(flags=256)
+            ksks = [make_key() for _ in range(keys)]
+            servers.append(
+                signed_server((*ksks, zsk), ksks, (zsk,), address=f'10.4.0.{i}')
+            )
+        calls = Counter()
+
+        def counted(name):
+            real = getattr(verdict_module, name)
+
+            def call(*args):
+                calls[name] += 1
+                return real(*args)
+
+            return patch.object(verdict_module, name, call)
+
+        with (
+            counted('soa_signatures'),
+            counted('signed_by'),
+            counted('_with_keys_of_others'),
+            counted('_keys_blockers'),
+            # comparing them compares all that they have
+            patch.object(ServerFacts, '__eq__', side_effect=AssertionError),
+        ):
+            found = look_up(*servers, parent_ds=())
+        self.assertEqual(PENDING, found.verdict.status)
+        self.assertIn(KEYS_NOT_SHARED, found.verdict.reasons)
+        self.assertEqual(1, calls['_with_keys_of_others'])
+        # once for the algorithm that they all have
+        self.assertEqual(1, calls['_keys_blockers'])
+        pairs = count * (count - 1)
+        self.assertEqual(pairs, calls['soa_signatures'])
+        # a few for each pair, and for each candidate and server
+        candidates = count * keys
+        self.assertLess(calls['signed_by'], 4 * pairs + 4 * candidates * count)
+
     def test_pending_closest(self):
         # Many keys sign the DNSKEY records of two servers, none of both, and
         # one those of the third. Only that one has the algorithm of the
@@ -746,6 +791,14 @@ class TestVerdict(TestCase):
         self.assertEqual((NO_MATCHING_KEY,), found.verdict.reasons)
         self.assertEqual(
             ds_for(ZONE, k8), found.verdict.closest.rdata.to_text()
+        )
+        # that some server's aren't signed is something else than that it's by
+        # another key
+        old = DNSKEY_RRSIG_KSK.replace('0131', '0201')
+        found = look_up(server(), ns2(dnskey_rrsigs=(old,)), parent_ds=())
+        self.assertIsNotNone(found.verdict.closest)
+        self.assertEqual(
+            {'dnskey-signature', 'signature-validity'}, {*found.verdict.reasons}
         )
         # without any that signs them there's none
         found = look_up(

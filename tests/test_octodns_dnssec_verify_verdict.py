@@ -771,6 +771,10 @@ class TestAgainstOracle(TestCase):
         private, rdata = key(50390)
         cls.long = private, rdata.replace(key=rdata.key + b'\0')
         cls.z2 = key(50391, 256)
+        private, rdata = key(50392)
+        cls.revoked = private, rdata.replace(flags=0x0181)
+        private, rdata = key(50393)
+        cls.no_zone_key = private, rdata.replace(flags=0x0001)
         cls.k5, cls.z5 = make_key(5), make_key(5, flags=256)
 
     def servers(self):
@@ -796,8 +800,32 @@ class TestAgainstOracle(TestCase):
                 # serves that one without using it
                 'split': ((a, z2), (a,), (z2,)),
                 'spare': ((a, z, z2), (a,), (z,)),
+                # signed as it's meant to be, by keys that mustn't be used
+                'unusable': (
+                    (self.revoked, self.no_zone_key, z),
+                    (self.revoked, self.no_zone_key),
+                    (z,),
+                ),
             }.items()
         }
+        # the signature is over other records than those that it's with
+        ret['tampered'] = replace(
+            ret['a'],
+            dnskey=replace(ret['a'].dnskey, rrsig=ret['ab-by-a'].dnskey.rrsig),
+        )
+        rrset_ = ret['a'].dnskey.rrset
+        rrsig = dns.dnssec.sign(
+            rrset_,
+            a[0],
+            PARENT,
+            a[1],
+            inception=INCEPTION,
+            expiration=EXPIRATION,
+        ).to_text()
+        ret['signer'] = replace(
+            ret['a'],
+            dnskey=replace(server(dnskey_rrsigs=(rrsig,)).dnskey, rrset=rrset_),
+        )
         with patch('observations.EXPIRATION', NOW + DAY):
             ret['soon'] = signed_server((a, z), (a,), (z,))
         with patch('observations.EXPIRATION', INCEPTION + 2**31):
@@ -820,10 +848,18 @@ class TestAgainstOracle(TestCase):
         return ret
 
     def ds_sets(self):
-        a, b, k5, long = (
+        a, b, k5, long, revoked, no_zone_key = (
             {t: ds_for(ZONE, key, t) for t in (1, 2, 4)}
-            for key in (self.a, self.b, self.k5, self.long)
+            for key in (
+                self.a,
+                self.b,
+                self.k5,
+                self.long,
+                self.revoked,
+                self.no_zone_key,
+            )
         )
+        tag, _, _, digest = a[2].split()
         stale = f'12345 13 4 {"ab" * 48}'
         return (
             (a[2],),
@@ -841,7 +877,27 @@ class TestAgainstOracle(TestCase):
             (long[2],),
             (a[2], GOST_DS),
             (GOST_DS,),
+            # right but for the digest, and but for the key tag
+            (f'{tag} 13 2 {"ab" * 32}',),
+            (f'12345 13 2 {digest}',),
+            (revoked[2],),
+            (no_zone_key[2],),
         )
+
+    def cases(self, servers):
+        '''
+        The names of two servers, whether signatures by b can be checked here,
+        whether there's a nameserver without known addresses, and whether
+        there's one that only the parent has, which wasn't seen.
+        '''
+        for names in combinations_with_replacement(servers, 2):
+            yield names, True, False, False
+            if {'ab-by-b', 'ab'} & {*names}:
+                yield names, False, False, False
+            if len({*names}) == 1:
+                # whatever else there is, one is enough
+                yield names, True, True, False
+                yield names, True, False, True
 
     def test_grid(self):
         cache = {}
@@ -911,18 +967,8 @@ class TestAgainstOracle(TestCase):
             ),
             0,
         )
-        for names, (can_check_b, missing, shared), parent_ds in product(
-            combinations_with_replacement(servers, 2),
-            # everything's fine, signatures by b can't be checked here,
-            # there's a nameserver without known addresses, and there's one
-            # that only the parent has, which wasn't seen
-            (
-                (True, False, False),
-                (False, False, False),
-                (True, True, False),
-                (True, False, True),
-            ),
-            ((), *ds_sets),
+        for (names, can_check_b, missing, shared), parent_ds in product(
+            self.cases(servers), ((), *ds_sets)
         ):
             observed, real = zip(*(servers[name] for name in names))
             real = [server_ for found_ in real for server_ in found_]
@@ -983,6 +1029,15 @@ class TestAgainstOracle(TestCase):
                 self.assertEqual(SECURE, verdict.status, case)
                 self.assertEqual(
                     not secure, KEYS_NOT_SHARED in verdict.reasons, case
+                )
+
+            # with reasons it still is for those that go by the RFCs, on
+            # every server that answered
+            if verdict.status == SECURE:
+                self.assertEqual(
+                    {ORACLE_SECURE},
+                    {sees(s, parent_ds)[any_digest] for s in answered},
+                    case,
                 )
 
             # a broken one fails somewhere for those that go by the RFCs

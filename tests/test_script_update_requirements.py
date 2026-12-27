@@ -60,7 +60,7 @@ class TestUpdateRequirements(TestCase):
             ('--dir=other',),
             ('--di', 'other'),
             # not only as the first one
-            ('--verbose', '--filename=other.txt'),
+            ('--level=INFO', '--filename=other.txt'),
         ):
             with self.subTest(args=args):
                 process, called, requirements = self.run_script(*args)
@@ -70,9 +70,9 @@ class TestUpdateRequirements(TestCase):
                 self.assertEqual('octodns==1.0.0\n', requirements)
 
     def test_pins_octodns(self):
-        process, called, requirements = self.run_script('--verbose')
+        process, called, requirements = self.run_script('--level=INFO')
         self.assertEqual(0, process.returncode, process.stderr)
-        self.assertEqual('--verbose', called[-1])
+        self.assertEqual('--level=INFO', called[-1])
         self.assertTrue(
             requirements.startswith(
                 'octodns @ git+https://github.com/octodns/octodns.git@'

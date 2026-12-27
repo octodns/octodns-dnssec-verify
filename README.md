@@ -167,7 +167,7 @@ Zones that are `pending`, `insecure`, `undelegated`, or `unverified` don't chang
 - `error`: Why the zone couldn't be checked, or `null`. If there's an error, `verdict` and `first_ds` are `null` and `findings` is empty.
 - `verdict`: The zone's status, with `status`, `reasons`, `title`, `summary`, and `details`.
 - `findings`: What each check found, the most severe first, with `check`, `status`, `code`, `title`, `summary`, `meaning`, and `details`. The `status` is `problem`, `warning`, `skipped`, `info`, or `ok`.
-- `first_ds`: Whether the zone is ready for its first DS record, with `go`, `summary`, `meaning`, `records`, `details`, and `notes`. It's `null` if the parent zone has a DS record already. It's also `null` if octoDNS gets no DS record from your DNS provider and knows of nothing at the provider that's in the way of one. If it does know of something, such as that the provider isn't signing the zone, `go` is `false` and `details` says what, even without any keys.
+- `first_ds`: Whether the zone is ready for its first DS record, with `go`, `reasons`, `summary`, `meaning`, `records`, `details`, and `notes`. It's `null` if the parent zone has a DS record already. It's also `null` if octoDNS gets no DS record from your DNS provider and knows of nothing at the provider that's in the way of one. If it does know of something, such as that the provider isn't signing the zone, `go` is `false` and `details` says what, even without any keys.
 - `glossary`: The terms that the texts use and what they mean.
 
 Zones are listed by their IDNA-encoded names. A name that isn't in the config is listed the way you gave it. All names and texts are escaped so that they're safe to print: a control character becomes a backslash and its decimal code, such as `\027`, and a backslash in a zone name or an error is doubled.
@@ -194,6 +194,39 @@ In scripts, go by `status`, `reasons`, `check`, `code`, and `go`. The texts can 
 | `dnskey-provider` | Whether the nameservers serve the keys that your DNS provider reports. | `cant-compare`, `cant-tell`, `different`, `keys-not-reported`, `same` |
 | `dnskey-consistent` | Whether all nameservers serve the same keys. | `different`, `same` |
 | `dnskey-unusable` | Keys that are malformed. | `unusable-keys` |
+
+The `reasons` of `first_ds` are empty when `go` is `true`. Otherwise, they're any of the following:
+
+| `reasons` | What's in the way |
+|---|---|
+| `algorithm-not-signed` | A nameserver's SOA record has no good signature with the DS record's algorithm. |
+| `check-limit` | A nameserver serves too many keys or signatures to check them all. |
+| `delegation-unknown` | The delegation couldn't be looked up. |
+| `dnskey-signature` | The key that the DS record is for has no good signature over a nameserver's DNSKEY records. |
+| `ds-unknown` | It isn't known whether the parent zone already has a DS record. |
+| `expires-soon` | A signature that the DS record depends on expires soon. |
+| `forbidden-algorithm` | The key's algorithm uses SHA-1. |
+| `in-progress` | Your DNS provider is still changing how it signs the zone. |
+| `incomplete` | Not every nameserver was fully checked. |
+| `keys-not-in-use` | Your DNS provider reports no key that's in use for signing everywhere. |
+| `keys-not-shared` | A nameserver's signatures can't be checked with the keys that another one serves. |
+| `keys-without-ds` | Your DNS provider reports no key that octoDNS has a DS record for. |
+| `no-candidates` | octoDNS got no DS record from your DNS provider. |
+| `no-matching-key` | A nameserver serves no usable key that matches the DS record. |
+| `not-answered` | A nameserver didn't give enough answers. |
+| `not-delegated` | The parent zone has no NS records for the zone. |
+| `not-ready` | Your DNS provider isn't ready for another reason. |
+| `not-signing` | Your DNS provider doesn't sign the zone. |
+| `provider-lookup-failed` | The zone's DNSSEC state couldn't be looked up at your DNS provider. |
+| `several-signers` | More than one DNS provider can sign the zone. |
+| `sha1-digest` | The DS record has a SHA-1 digest. |
+| `shared-delegation` | Nameservers of the parent zone serve the zone too, so the delegation can't be seen. |
+| `signature-unverifiable` | A signature can't be checked on this computer. |
+| `signing-unknown` | Your DNS provider doesn't tell whether it signs the zone. |
+| `unknown-digest-type` | The DS record's digest type can't be checked on this computer. |
+| `unsigned` | A nameserver doesn't serve the zone signed. |
+| `unsupported-algorithm` | Resolvers aren't expected to support the key's algorithm. |
+| `withdrawing` | Your DNS provider has asked the parent zone to withdraw the zone's DS records. |
 
 ### Lookup methods
 

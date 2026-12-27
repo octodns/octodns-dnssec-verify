@@ -1234,8 +1234,8 @@ PROVIDER_BLOCKERS = {
     KEYS_NOT_IN_USE: 'Your DNS provider {provider} reports no key that\'s ready '
     'for a [[ds]]. The key has to be in use for signing at every provider that '
     'has it.',
-    KEYS_WITHOUT_DS: 'Your DNS provider {provider} reports no key that a '
-    '[[ds]] can be made for.',
+    KEYS_WITHOUT_DS: 'Your DNS provider {provider} reports no key that '
+    'octoDNS has a [[ds]] for.',
     PROVIDER_FAILED: 'It isn\'t known whether your DNS provider {provider} is '
     'ready for a [[ds]], because looking that up failed ({error}).',
     NOT_READY: 'Your DNS provider {provider} isn\'t ready for a [[ds]].',
@@ -1253,11 +1253,23 @@ PROVIDER_BLOCKERS = {
 FIRST_DS_TITLES = {False: 'First DS: no go', True: 'First DS: go'}
 #: The status of a zone that something went wrong with.
 ZONE_NOT_CHECKED = 'Not checked'
-#: What went wrong when a zone that's named isn't there, and dynamic ones that it
-#: could be one of can't be looked up.
+#: What went wrong when a zone that's named isn't there, and it could be one of a
+#: dynamic zone that can't be expanded.
 NOT_FOUND = (
-    'Requested zone "{zone}" not found in config. These dynamic zones couldn\'t '
-    'be looked up ({dynamic})'
+    'Requested zone "{zone}" not found in config. It may be one that a dynamic '
+    'zone stands for, {dynamic} or a later one, and {dynamic} couldn\'t be '
+    'expanded: {error}'
+)
+#: The same for the source zone of an alias zone.
+SOURCE_NOT_FOUND = (
+    'Source zone "{zone}" of the alias zone not found in config. It may be one '
+    'that a dynamic zone stands for, {dynamic} or a later one, and {dynamic} '
+    'couldn\'t be expanded: {error}'
+)
+#: What went wrong for a dynamic zone after one like that.
+NOT_EXPANDED = (
+    'Not expanded, because the dynamic zone {dynamic} comes before it and '
+    'couldn\'t be: {error}'
 )
 #: What went wrong when a DS record can't be read, and where that one is from.
 INVALID_RECORD = (

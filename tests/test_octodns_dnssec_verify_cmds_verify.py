@@ -317,6 +317,12 @@ class TestOutput(CommandTestCase):
             (check,) = findall('`(.*?)`', check)
             found |= {(check, code) for code in findall('`(.*?)`', codes)}
         self.assertEqual(set(texts.FINDINGS), found)
+        # and what's in the way of a first DS record
+        _, table = readme.split("| `reasons` | What's in the way |\n")
+        reasons = findall(r'(?m)^\| `(.*?)` \|', table.split('\n\n')[0])
+        self.assertEqual(
+            sorted({*texts.BLOCKERS, *texts.PROVIDER_BLOCKERS}), reasons
+        )
         # and all statuses
         _, table = readme.split('| Status | JSON | Meaning |\n')
         self.assertEqual(
@@ -374,6 +380,7 @@ class TestZones(CommandTestCase):
         # its key's DS record is the one to publish
         zone, _ = self.zone('example.com.')
         self.assertTrue(zone['first_ds']['go'])
+        self.assertEqual([], zone['first_ds']['reasons'])
         self.assertEqual(
             [ds_for('example.com.', KSK)], zone['first_ds']['records']
         )
@@ -496,6 +503,8 @@ class TestZones(CommandTestCase):
             'list.example.': {'alias': ['example.net.']},
             'idna.example.': {'alias': 'd\xe9 j\xe0.example.'},
             'none.example.': None,
+            # its source could be one of the dynamic zones that failed
+            'lost.example.': {'alias': 'nope.example.'},
             # these don't have it enabled
             'off.example.': {**good, 'dnssec': {'enabled': False}},
             'listed.example.': {
@@ -504,7 +513,6 @@ class TestZones(CommandTestCase):
             },
             'empty.example.': {**good, 'dnssec': {}},
             'plain.example.': good,
-            'lost.example.': {'alias': 'nope.example.'},
             # it follows its source, one that's dynamic too
             'example.com.': {'alias': 'example.org.'},
             '*.org.': {
@@ -558,11 +566,67 @@ class TestZones(CommandTestCase):
             ('list.example.', 'Error: '),
             ('idna.example.', 'IdnaError: Codepoint'),
             ('none.example.', 'not found in config'),
+            ('lost.example.', '*.fails. couldn\'t be expanded: '),
             ('*.fails.', 'does not support `list_zones`'),
         ):
             self.assertIn(expected, errors.pop(zone))
         self.assertEqual({}, errors)
-        self.assertEqual(15, len(found))
+        self.assertEqual(16, len(found))
+
+    def test_wrong_dynamic_zone(self):
+        # when one fails another one doesn't get its zones: that has other
+        # targets, and with those it would be ready for a first DS record
+        enabled = {'enabled': True}
+        first = {
+            'sources': ['lister'],
+            'targets': ['signer', 'other'],
+            'glob': '*.com.',
+            'dnssec': enabled,
+        }
+        signer = safe_load(Path(CONFIG).read_text(), enforce_order=False)
+        signer = signer['providers']['signer']
+        changes = {
+            'providers': {
+                'signer': signer,
+                'other': signer,
+                'plain': {'class': 'signers.PlainProvider'},
+                'lister': {
+                    'class': 'signers.ListProvider',
+                    'zones': ['example.com.'],
+                },
+                'raises': {'class': 'signers.ListProvider', 'zones': None},
+            }
+        }
+        for change, status, reason in (
+            # as it's meant to be
+            ({}, 0, 'can sign the zone ("signer", "other")'),
+            ({'sources': ['lister', 'raises']}, 2, 'not iterable'),
+            ({'glob': None, 'regex': '['}, 2, 'unterminated character set'),
+        ):
+            changes['zones'] = {
+                '*.com.': {**first, **change},
+                '*': {
+                    'sources': ['lister'],
+                    'targets': ['other'],
+                    'dnssec': enabled,
+                },
+            }
+            for names in ((), ('example.com.',)):
+                with (
+                    self.subTest(change=change, names=names),
+                    self.config(changes) as config,
+                ):
+                    self.asked = []
+                    found, out, _ = self.run_main(*names, config=config)
+                    self.assertEqual(status, found)
+                    self.assertNotIn('First DS: go', out)
+                    self.assertIn(reason, out)
+                    if not status:
+                        continue
+                    self.assertEqual([], self.asked)
+                    self.assertIn('*.com.', out)
+                    for name in names or ('*.com.', '*'):
+                        self.assertIn(f'{name} Not checked\n', out)
 
     def test_no_first_ds(self):
         # there's no DS record to list, it's told why
@@ -588,7 +652,7 @@ class TestZones(CommandTestCase):
                         'example.com.': [{'dnskey': zsk, 'state': 'active'}]
                     }
                 },
-                'signer reports no key that a DS record can be made for',
+                'signer reports no key that octoDNS has a DS record for',
             ),
             (
                 {'error': {'example.com.': 'no\nway'}},

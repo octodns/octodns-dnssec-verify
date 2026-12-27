@@ -3,6 +3,7 @@
 #
 
 from contextlib import contextmanager
+from copy import deepcopy
 from importlib.util import find_spec
 from json import dumps
 from pathlib import Path
@@ -14,9 +15,11 @@ if find_spec('octodns.dnssec') is None:
     # script/coverage still fails without it, nothing here can go unnoticed
     raise SkipTest('needs a version of octoDNS with octodns.dnssec')
 
+# this imports dns.dnssec too, without the warnings that it gives
+from helpers import KSK_TEXT, ZSK_TEXT
 from signers import DnssecProvider, ListProvider
 
-from octodns.manager import Manager
+from octodns.manager import Manager, ManagerException
 
 from octodns_dnssec_verify.zones import each_zone_details, zone_details
 
@@ -93,6 +96,14 @@ CONFIGS = {
         'a.example.': {'alias': 'one.org.'},
         '*.org.': {**ORG, 'glob': '*.org.'},
     },
+    'sub zones': {
+        'example.': ON,
+        'a.example.': ON,
+        'b.a.example.': GOOD,
+        'c.a.example.': {'alias': 'a.example.'},
+        '*.org.': {**ORG, 'glob': '*.org.'},
+        'sub.one.org.': ON,
+    },
     'two sources': {
         '*': {**ORG, 'sources': ['lister', 'more']},
         '*.org.': {**OTHER, 'sources': ['more']},
@@ -105,13 +116,27 @@ LISTS = [
 ]
 
 
+#: What signer has.
+KEYS = {
+    name: [
+        {'dnskey': KSK_TEXT, 'state': 'active'},
+        {'dnskey': ZSK_TEXT, 'state': 'published'},
+    ]
+    for name in ('a.example.', 'c.a.example.', 'one.org.')
+}
+
+
 class TestZoneDetails(TestCase):
     @contextmanager
     def manager(self, zones, lists=LISTS, **providers):
         data = {
             'providers': {
-                'signer': {'class': 'signers.DnssecProvider'},
-                'other': {'class': 'signers.DnssecProvider'},
+                'signer': {'class': 'signers.DnssecProvider', 'keys': KEYS},
+                'other': {
+                    'class': 'signers.DnssecProvider',
+                    'keys': {'one.net.': [{'dnskey': ZSK_TEXT}]},
+                    'error': {'three.net.': 'nope'},
+                },
                 'plain': {'class': 'signers.PlainProvider'},
                 'lister': {'class': 'signers.ListProvider', 'zones': []},
                 'more': {'class': 'signers.ListProvider', 'zones': []},
@@ -163,6 +188,64 @@ class TestZoneDetails(TestCase):
                 self.assertLessEqual({*listed.values()}, {1})
                 self.assertIs(config, manager.config['zones'])
                 self.assertEqual(before, repr(config))
+
+    def test_named_as_core(self):
+        # each zone that there is on its own and all of them, whether or not
+        # they have it enabled
+        for name, zones in CONFIGS.items():
+            with self.subTest(name), self.manager(zones, LISTS[:1]) as found:
+                manager, asked, _ = found
+                # there's one that core refuses when it's asked for it
+                refused = {
+                    'alias to missing': {'b.example.'},
+                    'alias chain': {'a.example.'},
+                }.get(name, set())
+                config = deepcopy(manager.config['zones'])
+                names = sorted({*manager._preprocess_zones(config)} - refused)
+                for some in ([n] for n in names):
+                    self.assert_named(manager, asked, some)
+                if names:
+                    self.assert_named(manager, asked, names[::-1])
+                for n in refused:
+                    with self.assertRaises(ManagerException) as raised:
+                        manager.dnssec_details([n])
+                    self.assertEqual(
+                        {n: str(raised.exception)},
+                        self.errors(each_zone_details(manager, [n])),
+                    )
+
+    def assert_named(self, manager, asked, names):
+        asked.clear()
+        expected = manager.dnssec_details(names)
+        expected_asked = list(asked)
+        asked.clear()
+        self.assertEqual(
+            [(n, d, None) for n, d in expected.items()],
+            each_zone_details(manager, names),
+        )
+        self.assertEqual(expected_asked, asked)
+
+    def test_keys(self):
+        # so there's something to compare
+        with self.manager(CONFIGS['sub zones']) as (manager, _, _):
+            found = each_zone_details(manager)
+        self.assertEqual(
+            {'a.example.': 2, 'c.a.example.': 2, 'one.org.': 2},
+            {
+                name: len(details['targets']['signer']['keys'])
+                for name, details, _ in found
+                if details['targets']['signer']['keys']
+            },
+        )
+
+    def test_private_api_of_core(self):
+        # what the fallback uses, other tests would fail in less clear ways
+        for name in (
+            '_get_sources',
+            '_preprocess_zones',
+            '_zone_dnssec_config',
+        ):
+            self.assertTrue(callable(getattr(Manager, name, None)), name)
 
     def test_all_at_once(self):
         # nothing but core when that has no problem
@@ -264,33 +347,71 @@ class TestZoneDetails(TestCase):
             self.assertEqual([], asked)
 
     def test_dynamic(self):
-        # one that fails doesn't keep the others from being expanded, and they
-        # see the same zones although the source has others by then
-        zones = {
-            '*.org.': {**ORG, 'glob': '*.org.'},
-            '*.odd.': {**ORG, 'regex': '['},
-            '*.plain.': {**ORG, 'sources': ['plain']},
-            '*.nope.': {**ORG, 'sources': ['nope']},
-            '*': {**OTHER, 'regex': 'org|net'},
-        }
-        with self.manager(zones) as (manager, asked, listed):
-            found = each_zone_details(manager)
-        self.assertEqual({'lister': 1}, listed)
-        errors = self.errors(found)
-        self.assertEqual(['*.odd.', '*.plain.', '*.nope.'], list(errors))
-        self.assertIn('list_zones', errors['*.plain.'])
-        self.assertEqual(
-            {
-                ('signer', 'one.org.'),
-                ('signer', 'two.org.'),
-                ('signer', 'xn--dj-kia8a.org.'),
-                ('other', 'one.net.'),
-            },
-            {*asked},
-        )
+        # a dynamic zone gets the zones that no earlier one is for. Once one
+        # fails it isn't known what's left for the later ones.
+        for config, expected in (
+            ({**ORG, 'regex': '['}, 'unterminated character set'),
+            ({**ORG, 'sources': ['plain']}, 'list_zones'),
+            ({**ORG, 'sources': ['lister', 'plain']}, 'list_zones'),
+            ({**ORG, 'sources': ['nope']}, 'unknown source: nope'),
+        ):
+            zones = {
+                'a.example.': ON,
+                '*.org.': {**ORG, 'glob': '*.org.'},
+                '*.odd.': config,
+                '*.net.': {**OTHER, 'glob': '*.net.'},
+                '*': OTHER,
+                # it's one for sure
+                'b.example.': {'alias': 'one.org.'},
+                # it may be one
+                'c.example.': {'alias': 'one.net.'},
+            }
+            with (
+                self.subTest(config),
+                self.manager(zones, LISTS[:1]) as (manager, asked, listed),
+            ):
+                found = each_zone_details(manager)
+                self.assertLessEqual({*listed.values()}, {1})
+                errors = self.errors(found)
+                self.assertEqual(
+                    ['c.example.', '*.odd.', '*.net.', '*'], list(errors)
+                )
+                self.assertIn(expected, errors['*.odd.'])
+                self.assertEqual(
+                    'Source zone "one.net." of the alias zone not found in '
+                    'config. It may be one that a dynamic zone stands for, '
+                    '*.odd. or a later one, and *.odd. couldn\'t be expanded: '
+                    + errors['*.odd.'],
+                    errors['c.example.'],
+                )
+                for name in ('*.net.', '*'):
+                    self.assertEqual(
+                        'Not expanded, because the dynamic zone *.odd. comes '
+                        'before it and couldn\'t be: ' + errors['*.odd.'],
+                        errors[name],
+                    )
+                self.assertEqual(
+                    {
+                        ('signer', 'a.example.'),
+                        ('signer', 'b.example.'),
+                        ('signer', 'one.org.'),
+                        ('signer', 'two.org.'),
+                        ('signer', 'xn--dj-kia8a.org.'),
+                    },
+                    {*asked},
+                )
+                # also when they're named
+                asked.clear()
+                listed.clear()
+                names = ['one.net.', 'one.org.', 'a.example.', 'c.example.']
+                errors = self.errors(zone_details(manager, names))
+                self.assertEqual(['one.net.', 'c.example.'], list(errors))
+                self.assertIn('*.odd. couldn\'t be', errors['one.net.'])
+                self.assertEqual(
+                    {('signer', 'a.example.'), ('signer', 'one.org.')}, {*asked}
+                )
 
     def test_dynamic_source_fails(self):
-        # it's asked once, that's what's wrong with each
         zones = {
             'a.example.': ON,
             '*.org.': {**ORG, 'glob': '*.org.'},
@@ -308,7 +429,9 @@ class TestZoneDetails(TestCase):
         ):
             found = each_zone_details(manager)
         self.assertEqual(['lister'], asked)
-        self.assertEqual({'*.org.': 'nope', '*': 'nope'}, self.errors(found))
+        errors = self.errors(found)
+        self.assertEqual(['*.org.', '*'], list(errors))
+        self.assertEqual('nope', errors['*.org.'])
         self.assertEqual('a.example.', found[0][0])
 
     def test_dynamic_name(self):
@@ -353,8 +476,9 @@ class TestZoneDetails(TestCase):
         # it may be one of those
         self.assertTrue(
             errors['x.plain.'].startswith(
-                'Requested zone "x.plain." not found in config. These dynamic '
-                'zones couldn\'t be looked up (*.plain.: dynamic zone=*.plain. '
+                'Requested zone "x.plain." not found in config. It may be one '
+                'that a dynamic zone stands for, *.plain. or a later one, and '
+                '*.plain. couldn\'t be expanded: dynamic zone=*.plain. '
             )
         )
         # it isn't when there are none that failed

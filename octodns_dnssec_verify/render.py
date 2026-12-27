@@ -179,6 +179,7 @@ def _finding_json(finding):
 def _first_ds_json(first_ds):
     return {
         'go': first_ds.go,
+        'reasons': list(first_ds.reasons),
         'summary': first_ds.summary,
         'meaning': first_ds.meaning,
         'records': list(first_ds.records),

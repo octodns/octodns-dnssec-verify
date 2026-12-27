@@ -97,6 +97,7 @@
       ],
       "first_ds": {
         "go": true,
+        "reasons": [],
         "summary": "You can publish this DS record in the parent zone, usually through your registrar. The zone is ready for it on every nameserver.",
         "meaning": "Once it's published, validating resolvers check the zone's signatures and refuse forged answers. From then on the zone has to stay signed, or it stops working for people who use those resolvers.",
         "records": [

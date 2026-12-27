@@ -122,6 +122,10 @@ class FirstDsText:
     '''
 
     go: bool
+    #: What's in the way, each reason once. Those of the providers are in
+    #: :mod:`octodns_dnssec_verify.provider`, the others in
+    #: :mod:`octodns_dnssec_verify.verdict` and what that uses.
+    reasons: tuple[str, ...]
     summary: str
     #: What that means.
     meaning: str
@@ -808,9 +812,16 @@ def _blockers(writer, blockers):
 
 def _provider_blockers(writer, blockers):
     for blocker in blockers:
+        provider = escaped(blocker.provider)
+        if blocker.others:
+            # an id can have a comma, or a quote
+            provider = ', '.join(
+                '"{}"'.format(escaped(id).replace('"', '\\"'))
+                for id in (blocker.provider, *blocker.others)
+            )
         yield writer.write(
             _lookup(texts.PROVIDER_BLOCKERS, blocker.reason),
-            provider=escaped(blocker.provider),
+            provider=provider,
             error=_error(blocker.error),
         )
 
@@ -842,6 +853,7 @@ def _first_ds(first_ds, facts):
     one = len(first_ds.candidates) == 1
     return FirstDsText(
         go=first_ds.go,
+        reasons=tuple(sorted({b.reason for b in first_ds.blockers})),
         summary=writer.write(summary, these=texts.THESE[one]),
         meaning=writer.write(meaning, ones=texts.ONES[one]),
         records=tuple(

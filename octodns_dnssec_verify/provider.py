@@ -175,12 +175,14 @@ class ProviderBlocker:
     '''
 
     reason: str
-    #: The provider's id in the config, all of them with commas for
+    #: The provider's id in the config, the first one's for
     #: :data:`SEVERAL_SIGNERS`.
     provider: str
     #: What went wrong, for :data:`PROVIDER_FAILED`. May quote the provider's API,
     #: escape it before showing it.
     error: str | None = None
+    #: The other ones' for :data:`SEVERAL_SIGNERS`.
+    others: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -287,8 +289,9 @@ def provider_keys(details):
     blockers = []
     if len(details['targets']) > 1:
         # going by what core does with them, whether or not all of them sign
+        first, *others = details['targets']
         blockers.append(
-            ProviderBlocker(SEVERAL_SIGNERS, ', '.join(details['targets']))
+            ProviderBlocker(SEVERAL_SIGNERS, first, others=tuple(others))
         )
     without_ds = []
     for provider, target in details['targets'].items():

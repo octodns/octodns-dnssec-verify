@@ -54,16 +54,26 @@ class _Listed(object):
 
 def _expand(manager):
     # The zones with the ones that dynamic zones stand for in place of those,
-    # and what went wrong by the names of what it did for. The config is left
-    # as it is.
+    # what went wrong by the names of what it did for, and the first dynamic zone
+    # that it did for, if any. The config is left as it is.
+    #
+    # A zone belongs to the first dynamic zone that's for it. So once it isn't
+    # known which zones one is for, the later ones can't be expanded either:
+    # they'd get zones that aren't theirs, with the wrong targets.
     zones = deepcopy(manager.config['zones'])
     dynamic = {
         name: zones.pop(name) for name in list(zones) if name.startswith('*')
     }
     listed = {}
     failed = {}
+    first = None
     for name, config in dynamic.items():
-        # one after the other like core does, the first one gets a zone
+        if first is not None:
+            failed[name] = ManagerException(
+                texts.NOT_EXPANDED.format(dynamic=first, error=failed[first])
+            )
+            continue
+        # one after the other like core does
         zones[name] = deepcopy(config)
         try:
             sources = [
@@ -76,6 +86,7 @@ def _expand(manager):
         except Exception as e:
             del zones[name]
             failed[name] = e
+            first = name
             continue
         for source in sources:
             for invalid, e in source.invalid.items():
@@ -88,7 +99,7 @@ def _expand(manager):
                     {name: deepcopy(config)}, sources=[only]
                 ):
                     failed.setdefault(invalid, e)
-    return zones, failed
+    return zones, failed, first
 
 
 def _may_be_enabled(manager, name, config):
@@ -101,21 +112,25 @@ def _may_be_enabled(manager, name, config):
     return bool(dnssec) and dnssec.get('enabled') is True
 
 
-def _not_found(name, zones, failed):
-    # Why a zone that's asked for isn't there when it may be one that a dynamic
-    # zone stands for, None when that isn't it.
-    dynamic = {n: e for n, e in failed.items() if n.startswith('*')}
+def _not_found(name, zones, unknown):
+    # What's wrong when a zone, or the source of an alias zone, isn't there and
+    # may be one that a dynamic zone stands for. None when that isn't it, core
+    # knows about everything else.
+    if unknown is None:
+        return None
+    dynamic, error = unknown
+    text = texts.NOT_FOUND
     try:
-        if not dynamic or name in zones:
-            return None
+        if name in zones:
+            name = zones[name].get('alias')
+            text = texts.SOURCE_NOT_FOUND
+            if not name or name in zones:
+                return None
     except Exception:
         # core has something to say about that
         return None
     return ManagerException(
-        texts.NOT_FOUND.format(
-            zone=name,
-            dynamic='; '.join(f'{n}: {e}' for n, e in dynamic.items()),
-        )
+        text.format(zone=name, dynamic=dynamic, error=error)
     )
 
 
@@ -133,7 +148,8 @@ def each_zone_details(manager, names=()):
     :rtype: list[tuple[str, dict or None, Exception or None]]
     '''
     configured = manager.config['zones']
-    zones, failed = _expand(manager)
+    zones, failed, first = _expand(manager)
+    unknown = None if first is None else (first, failed[first])
     ret = []
     # core looks up an alias's source in there, it's put back below
     manager.config['zones'] = zones
@@ -141,10 +157,11 @@ def each_zone_details(manager, names=()):
         selected = names or sorted(
             name
             for name in zones
-            if _may_be_enabled(manager, name, zones[name])
+            if _not_found(name, zones, unknown)
+            or _may_be_enabled(manager, name, zones[name])
         )
         for name in selected:
-            error = _not_found(name, zones, failed)
+            error = _not_found(name, zones, unknown)
             details = None
             if error is None:
                 try:

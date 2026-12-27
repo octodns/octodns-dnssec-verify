@@ -59,6 +59,7 @@ from octodns_dnssec_verify.provider import (
     SEVERAL_SIGNERS,
     SIGNING_UNKNOWN,
     WITHDRAWING,
+    ProviderBlocker,
     add_provider,
     check_dnskey_provider,
     provider_keys,
@@ -96,7 +97,7 @@ def keys_of(*targets):
 
 
 #: In the way whenever there are two.
-SEVERAL = SEVERAL_SIGNERS, 'signer, other'
+SEVERAL = SEVERAL_SIGNERS, 'signer'
 
 
 def text(key):
@@ -147,19 +148,29 @@ class TestProviderKeys(TestCase):
             found = keys_of(target(KSK), second)
             self.assertEqual((), found.candidates)
             self.assertEqual(
-                (SEVERAL_SIGNERS, 'signer, other'),
-                (found.blockers[0].reason, found.blockers[0].provider),
+                ProviderBlocker(SEVERAL_SIGNERS, 'signer', others=('other',)),
+                found.blockers[0],
             )
         evaluation = look_up(parent_ds=(), candidates=())
         found = add_provider(evaluation, keys_of(target(KSK), target(KSK)))
         self.assertFalse(found.first_ds.go)
         self.assertEqual(
             (
-                'More than one DNS provider can sign the zone (signer, other). '
+                'More than one DNS provider can sign the zone ("signer", '
+                '"other"). '
                 'octoDNS doesn\'t give a DS record for that, because the '
                 'providers\' keys aren\'t coordinated.',
             ),
             explain(found).first_ds.details,
+        )
+        self.assertEqual((SEVERAL_SIGNERS,), explain(found).first_ds.reasons)
+        # none can pass for two
+        odd = provider_keys(
+            {'targets': {'a, b': target(KSK), 'c", "d\\\x1b': target(KSK)}}
+        )
+        self.assertIn(
+            '("a, b", "c\\", \\"d\\\\\\027")',
+            explain(add_provider(evaluation, odd)).first_ds.details[0],
         )
         # the rest is checked all the same
         self.assertIn('dnskey-provider', {f.check for f in found.findings})
@@ -247,8 +258,8 @@ class TestProviderKeys(TestCase):
                 add_provider(evaluation, keys_of(target(key)))
             ).first_ds.details
             self.assertEqual(
-                'Your DNS provider signer reports no key that a DS record can '
-                'be made for.',
+                'Your DNS provider signer reports no key that octoDNS has a '
+                'DS record for.',
                 told,
             )
 
@@ -306,6 +317,7 @@ class TestProviderKeys(TestCase):
                 first_ds = evaluation.first_ds
                 ready = n == 1 and names[0] in fine
                 ids = [f'{i}-{name}' for i, name in enumerate(names)]
+                quoted = [f'"{id}"' for id in ids]
                 if provider.candidates is None:
                     self.assertEqual(('silent',), names)
                     self.assertIsNone(first_ds)
@@ -315,7 +327,7 @@ class TestProviderKeys(TestCase):
                     told = explain(evaluation).first_ds.details
                     self.assertEqual(
                         n > 1,
-                        f'can sign the zone ({", ".join(ids)})' in told[0],
+                        f'can sign the zone ({", ".join(quoted)})' in told[0],
                     )
                     # each one that isn't ready
                     for id, name in zip(ids, names):

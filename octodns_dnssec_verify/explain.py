@@ -29,7 +29,7 @@ from .checks import (
     SignatureDetail,
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED
-from .provider import ProviderDetail, ProviderKeyDetail
+from .provider import ProviderBlocker, ProviderDetail, ProviderKeyDetail
 from .validate import (
     FAILS,
     NO_MATCHING_KEY,
@@ -38,7 +38,7 @@ from .validate import (
     UNKNOWN_DIGEST_TYPE,
     UNVERIFIABLE,
 )
-from .verdict import INCOMPLETE, KEYS_NOT_SHARED, SHARED_DELEGATION
+from .verdict import INCOMPLETE, KEYS_NOT_SHARED, PENDING, SHARED_DELEGATION
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
 _EACH_RE = re.compile(r'<<(every|any) (\w+)>>')
@@ -648,7 +648,8 @@ def _finding(finding, facts):
     )
 
 
-def _verdict(verdict, facts):
+def _verdict(evaluation):
+    verdict, facts = evaluation.verdict, evaluation.facts
     writer = _Writer(facts)
     reasons = verdict.reasons
     first = (verdict.status, *reasons[:1])
@@ -662,14 +663,20 @@ def _verdict(verdict, facts):
         rdata = verdict.closest.rdata
         values['closest_tag'] = rdata.key_tag
         values['closest_algorithm'] = _number(rdata.algorithm, texts.ALGORITHMS)
+    more = []
+    if verdict.status == PENDING and evaluation.first_ds is None:
+        more.append(writer.write(texts.NO_FIRST_DS))
     return VerdictText(
         status=verdict.status,
         reasons=verdict.reasons,
         title=_lookup(texts.STATUSES, verdict.status),
         summary=writer.write(summary),
-        details=tuple(
-            writer.write(_lookup(texts.VERDICT_REASONS, reason), **values)
-            for reason in reasons
+        details=(
+            *(
+                writer.write(_lookup(texts.VERDICT_REASONS, reason), **values)
+                for reason in reasons
+            ),
+            *more,
         ),
         terms=writer.terms,
     )
@@ -714,15 +721,29 @@ def _blockers(writer, blockers):
             yield writer.ds(template, ds, **values)
 
 
+def _provider_blockers(writer, blockers):
+    for blocker in blockers:
+        yield writer.write(
+            _lookup(texts.PROVIDER_BLOCKERS, blocker.reason),
+            provider=escaped(blocker.provider),
+            error=_error(blocker.error),
+        )
+
+
 def _first_ds(first_ds, facts):
     writer = _Writer(facts)
-    blockers = first_ds.blockers
+    of_providers = [
+        b for b in first_ds.blockers if isinstance(b, ProviderBlocker)
+    ]
+    blockers = [b for b in first_ds.blockers if b not in of_providers]
     if facts.observation.delegation is None:
         # that goes without saying
         blockers = [b for b in blockers if b.reason != INCOMPLETE]
     if first_ds.go:
         summary, meaning = texts.FIRST_DS_GO
-    elif {b.reason for b in blockers} == {SHARED_DELEGATION}:
+    elif not of_providers and {b.reason for b in blockers} == {
+        SHARED_DELEGATION
+    }:
         summary, meaning = texts.FIRST_DS_SHARED
     else:
         summary, meaning = texts.FIRST_DS_BLOCKED
@@ -734,7 +755,14 @@ def _first_ds(first_ds, facts):
         records=tuple(
             escaped(ds.rdata.to_text()) for ds in first_ds.candidates
         ),
-        details=tuple(dict.fromkeys(_blockers(writer, blockers))),
+        details=tuple(
+            dict.fromkeys(
+                (
+                    *_provider_blockers(writer, of_providers),
+                    *_blockers(writer, blockers),
+                )
+            )
+        ),
         notes=tuple(
             writer.write(
                 _lookup(texts.VERDICT_REASONS, note),
@@ -761,7 +789,7 @@ def explain(evaluation):
     first_ds = evaluation.first_ds
     return Explanation(
         zone=escaped_name(facts.observation.zone_name),
-        verdict=_verdict(evaluation.verdict, facts),
+        verdict=_verdict(evaluation),
         findings=tuple(_finding(f, facts) for f in evaluation.findings),
         first_ds=None if first_ds is None else _first_ds(first_ds, facts),
     )

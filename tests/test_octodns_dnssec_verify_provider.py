@@ -3,8 +3,11 @@
 #
 
 from dataclasses import replace
+from functools import lru_cache
 from importlib.util import find_spec
+from itertools import product
 from unittest import SkipTest, TestCase
+from unittest.mock import patch
 
 # this imports dns.dnssec too, without the warnings that it gives
 from helpers import KSK_TEXT, ZSK_TEXT, ds_for, make_key
@@ -29,6 +32,8 @@ from test_octodns_dnssec_verify_verdict import failed, look_up, unsigned
 from octodns.provider.base import BaseProvider
 from octodns.zone import Zone
 
+from octodns_dnssec_verify import provider as provider_module
+from octodns_dnssec_verify import validate
 from octodns_dnssec_verify.checks import (
     CANT_TELL,
     DIFFERENT,
@@ -41,13 +46,23 @@ from octodns_dnssec_verify.checks import (
 )
 from octodns_dnssec_verify.explain import explain
 from octodns_dnssec_verify.provider import (
+    CANT_COMPARE,
+    IN_PROGRESS,
+    KEYS_NOT_IN_USE,
     KEYS_NOT_REPORTED,
+    KEYS_WITHOUT_SEP,
+    NOT_READY,
     NOT_REPORTED,
     NOT_SERVED,
+    NOT_SIGNING,
+    PROVIDER_FAILED,
+    SIGNING_UNKNOWN,
+    WITHDRAWING,
     add_provider,
     check_dnskey_provider,
     provider_keys,
 )
+from octodns_dnssec_verify.validate import UNKNOWN_DIGEST_TYPE
 
 KSK = {'dnskey': KSK_TEXT, 'state': 'active'}
 ZSK = {'dnskey': ZSK_TEXT, 'state': 'active'}
@@ -82,9 +97,21 @@ def text(key):
     return key[1].to_text()
 
 
+@lru_cache
+def look_up_first_ds(candidates):
+    return look_up(parent_ds=(), candidates=candidates)
+
+
 class TestProviderKeys(TestCase):
     def assert_candidates(self, expected, *targets):
         self.assertEqual(expected, keys_of(*targets).candidates)
+
+    def assert_blocked(self, expected, *targets):
+        found = keys_of(*targets)
+        self.assertEqual((), found.candidates)
+        self.assertEqual(
+            expected, [(b.reason, b.provider) for b in found.blockers]
+        )
 
     def test_none(self):
         self.assertIsNone(provider_keys({'targets': {}}))
@@ -106,16 +133,29 @@ class TestProviderKeys(TestCase):
         for state, expected in (
             ('active', {KSK_DS, ds}),
             (None, {KSK_DS, ds}),
-            # a standby key would only be in the way
+            # it's for a rollover
             ('published', {KSK_DS}),
             ('retired', {KSK_DS}),
             ('unpublished', {KSK_DS}),
         ):
             found = keys_of(target(KSK, {'dnskey': text(key), 'state': state}))
             self.assertEqual(expected, {*found.candidates}, state)
-        # it's all there is
-        self.assert_candidates((KSK_DS,), target({**KSK, 'state': 'published'}))
-        self.assert_candidates((), target({**KSK, 'state': 'retired'}))
+        for state in ('published', 'retired', 'unpublished'):
+            # also when it's all there is
+            odd = target({**KSK, 'state': state})
+            self.assert_blocked([(KEYS_NOT_IN_USE, 'signer')], odd)
+            # or another one has it in use
+            both = [(KEYS_NOT_IN_USE, 'signer'), (KEYS_NOT_IN_USE, 'other')]
+            self.assert_blocked(both, odd, target(KSK))
+            self.assert_blocked(both, target(KSK), odd)
+            # known by its DS record is enough
+            self.assert_blocked(both, target({'ds': [KSK_DS]}), odd)
+        # it's still one that's meant to be served
+        found = check_dnskey_provider(
+            look_up(server()).facts,
+            keys_of(target(KSK, {'dnskey': text(key), 'state': 'published'})),
+        )
+        self.assertEqual([NOT_SERVED], [d.reason for d in found.details])
 
     def test_only_ds(self):
         for ds, expected in (
@@ -128,23 +168,90 @@ class TestProviderKeys(TestCase):
 
     def test_not_ready(self):
         # the zone is about to change
-        for state in (
-            {'signing': False},
-            {'signing': None},
-            {'in_progress': True},
-            {'ds_withdrawal_requested': True},
+        for state, reason in (
+            ({'signing': False}, NOT_SIGNING),
+            ({'signing': None}, SIGNING_UNKNOWN),
+            ({'in_progress': True}, IN_PROGRESS),
+            ({'ds_withdrawal_requested': True}, WITHDRAWING),
         ):
-            self.assert_candidates((), target(KSK, **state))
+            self.assert_blocked([(reason, 'signer')], target(KSK, **state))
+            # another one with the same key or another one doesn't make up
+            # for it
+            for key in (KSK, {'dnskey': text(make_key())}):
+                self.assert_blocked(
+                    [(reason, 'signer')], target(KSK, **state), target(key)
+                )
+                self.assert_blocked(
+                    [(reason, 'other')], target(key), target(KSK, **state)
+                )
         # there will be keys once it signs the zone
-        self.assert_candidates((), target(signing=False))
+        self.assert_blocked([(NOT_SIGNING, 'signer')], target(signing=False))
+        # whatever else core comes up with
+        with patch.object(
+            BaseProvider, 'dnssec_ds_blocker', staticmethod(lambda _: 'odd')
+        ):
+            self.assert_blocked([(NOT_READY, 'signer')], target(KSK))
+
+    def test_without_sep(self):
+        # core has no DS record for one of these
+        self.assert_blocked([(KEYS_WITHOUT_SEP, 'signer')], target(ZSK))
 
     def test_unknown(self):
-        # which keys there are isn't known, so neither is that there are none
-        for unknown in (target(), target(signing=None), target(error='nope')):
-            self.assert_candidates(None, unknown)
-            self.assert_candidates(None, unknown, target(signing=False))
-            # it's another matter with one from somewhere else
-            self.assert_candidates((KSK_DS,), unknown, target(KSK))
+        # it doesn't say which keys there are, that's all there is to go by
+        self.assert_candidates(None, target())
+        self.assertEqual((), keys_of(target()).blockers)
+        # it's another matter with one from somewhere else
+        self.assert_candidates((KSK_DS,), target(), target(KSK))
+        # but not when nothing's known of it
+        self.assert_blocked([(PROVIDER_FAILED, 'signer')], target(error='no'))
+        self.assert_blocked(
+            [(PROVIDER_FAILED, 'signer')], target(error='no'), target(KSK)
+        )
+        self.assert_blocked(
+            [(SIGNING_UNKNOWN, 'signer')], target(signing=None), target(KSK)
+        )
+
+    def test_any_of_several(self):
+        # every combination of up to three providers: with one that isn't ready
+        # there's never a go, and it's told why
+        retired = {**KSK, 'state': 'retired'}
+        fine = {'ready': target(KSK, ZSK), 'by-ds': target({'ds': [KSK_DS]})}
+        silent = {'silent': target(), 'no-sep': target(ZSK)}
+        bad = {
+            'error': target(error='nope'),
+            'unsigned': target(signing=False),
+            'unknown': target(KSK, signing=None),
+            'changing': target(KSK, in_progress=True),
+            'stopping': target(KSK, ds_withdrawal_requested=True),
+            'retired': target(retired, ZSK),
+            'unpublished': target({**KSK, 'state': 'unpublished'}),
+            'standby': target({**KSK, 'state': 'published'}),
+        }
+        kinds = {**fine, **silent, **bad}
+        for n in (1, 2, 3):
+            for names in product(kinds, repeat=n):
+                provider = provider_keys(
+                    {
+                        'targets': {
+                            f'{i}-{name}': kinds[name]
+                            for i, name in enumerate(names)
+                        }
+                    }
+                )
+                evaluation = add_provider(
+                    look_up_first_ds(provider.candidates), provider
+                )
+                first_ds = evaluation.first_ds
+                ready = bool({*names} & {*fine}) and not {*names} & {*bad}
+                if provider.candidates is None:
+                    self.assertEqual({'silent'}, {*names})
+                    self.assertIsNone(first_ds)
+                    continue
+                self.assertEqual(ready, first_ds.go, names)
+                if not ready:
+                    self.assertTrue(first_ds.blockers)
+                    told = explain(evaluation).first_ds.details
+                    self.assertTrue(all('our DNS provider' in t for t in told))
 
 
 class TestCheck(TestCase):
@@ -263,6 +370,83 @@ class TestCheck(TestCase):
         found = self.check(look_up(unsigned(), parent_ds=()), target(KSK, ZSK))
         self.assertEqual({NOT_SERVED}, {d.reason for d in found.details})
         self.assertEqual(2, len(found.details))
+
+    def test_cant_compare(self):
+        # a digest that can't be computed is neither right nor wrong
+        self.assertEqual(set(validate._DIGESTS), provider_module._COMPUTED)
+        gost = f'{KSK_TAG} 13 3 {"ab" * 32}'
+        both = [
+            (ns, KSK_TAG, UNKNOWN_DIGEST_TYPE, 'signer')
+            for ns in (server().name, NS2)
+        ]
+        for keys in (
+            ({'ds': [gost]},),
+            ({'ds': [gost]}, ZSK),
+            # that it isn't meant to be served doesn't tell whether it is
+            ({'ds': [gost], 'state': 'retired'},),
+        ):
+            self.assert_finding(
+                SKIPPED,
+                CANT_COMPARE,
+                both,
+                self.check(look_up(), target(*keys)),
+            )
+        # one of them is enough to tell
+        found = self.check(look_up(), target({'ds': [gost, KSK_DS]}))
+        self.assert_finding(PASSED, SAME, [], found)
+        found = self.check(
+            look_up(server()),
+            target({'ds': [gost, f'{KSK_TAG} 13 2 {"ab" * 32}']}),
+        )
+        self.assertEqual(
+            [NOT_SERVED, NOT_REPORTED], [d.reason for d in found.details]
+        )
+        # and so is that there's no key like it
+        found = self.check(
+            look_up(server()), target({'ds': [f'1 13 3 {"ab" * 32}']}, KSK, ZSK)
+        )
+        self.assert_finding(
+            WARNING,
+            DIFFERENT,
+            [(server().name, 1, NOT_SERVED, 'signer')],
+            found,
+        )
+        # others can differ all the same
+        more = {'dnskey': text(make_key()), 'state': 'active'}
+        found = self.check(look_up(server()), target({'ds': [gost]}, more))
+        self.assertEqual((WARNING, DIFFERENT), (found.status, found.code))
+        self.assertEqual(
+            {UNKNOWN_DIGEST_TYPE, NOT_SERVED}, {d.reason for d in found.details}
+        )
+        # and it's told that way
+        evaluation = add_provider(look_up(), keys_of(target({'ds': [gost]})))
+        (found,) = (
+            f
+            for f in explain(evaluation).findings
+            if f.check == 'dnskey-provider'
+        )
+        self.assertIn('isn\'t known', found.summary)
+        (line,) = found.details
+        self.assertIn('it isn\'t known whether it\'s the one that', line)
+        self.assertNotIn('isn\'t served', line)
+        self.assertNotIn('doesn\'t report', line)
+
+    def test_others_per_provider(self):
+        # the served ZSK can be of the one that only reports its KSK
+        zsk = {'dnskey': text(make_key(flags=256)), 'state': 'retired'}
+        key = {'dnskey': text(make_key()), 'state': 'retired'}
+        both = target(KSK), target(key, zsk)
+        self.assert_finding(PASSED, SAME, [], self.check(look_up(), *both))
+        # not when each of them reports some
+        found = self.check(
+            look_up(server()), target(KSK, zsk), target(key, zsk)
+        )
+        self.assert_finding(
+            WARNING,
+            DIFFERENT,
+            [(server().name, ZSK_TAG, NOT_REPORTED, None)],
+            found,
+        )
 
     def test_unknown(self):
         found = self.check(look_up(), target(), target(KSK, ZSK))

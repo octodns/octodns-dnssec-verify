@@ -2,11 +2,17 @@
 #
 #
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from importlib.util import find_spec
 from io import StringIO
-from json import loads
-from logging import getLogger
+from json import dumps, loads
+from logging import (
+    FileHandler,
+    Handler,
+    getLogger,
+    getLogRecordFactory,
+    setLogRecordFactory,
+)
 from os import close, environ, pipe
 from os.path import join
 from pathlib import Path
@@ -28,6 +34,8 @@ if find_spec('octodns.dnssec') is None:
 
 from observations import DAY, INCEPTION, NOW, answer, signed_server
 
+from octodns.yaml import safe_load
+
 from octodns_dnssec_verify.cmds.verify import main
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
 from octodns_dnssec_verify.observe import ZoneObservation
@@ -36,6 +44,7 @@ HERE = Path(__file__).parent
 CONFIG = str(HERE / 'config' / 'verify.yaml')
 OUTPUT = HERE / 'output'
 VERIFY = 'octodns_dnssec_verify.cmds.verify'
+FILE_HANDLER = FileHandler.__init__
 
 
 def fixed_key(secret, flags):
@@ -46,6 +55,7 @@ def fixed_key(secret, flags):
 
 KSK, ZSK = fixed_key(50387, 257), fixed_key(50389, 256)
 OLD_DS = f'12345 13 2 {"ab" * 32}'
+SIGNING = {'example.com.': {'signing': True}}
 
 
 def seen(zone, signed=True, **kwargs):
@@ -114,6 +124,7 @@ class CommandTestCase(TestCase):
                 raise found
             return found
 
+        factory = getLogRecordFactory()
         logger = getLogger()
         handlers, level = list(logger.handlers), logger.level
         text, err = StringIO(), StringIO()
@@ -136,9 +147,21 @@ class CommandTestCase(TestCase):
                 except SystemExit as e:
                     status = e.code
         finally:
+            setLogRecordFactory(factory)
             logger.handlers[:] = handlers
             logger.setLevel(level)
         return status, text.getvalue(), err.getvalue()
+
+    @contextmanager
+    def config(self, changes, **signer):
+        # one like the usual one but for some of its parts
+        with TemporaryDirectory() as directory:
+            data = safe_load(Path(CONFIG).read_text(), enforce_order=False)
+            data['providers']['signer'].update(signer)
+            data.update(changes)
+            path = Path(directory) / 'config.yaml'
+            path.write_text(dumps(data))
+            yield str(path)
 
 
 class TestOutput(CommandTestCase):
@@ -197,14 +220,20 @@ class TestOutput(CommandTestCase):
             self.assertIn(string, text)
 
     def test_json_options(self):
-        _, out, _ = self.run_main('--output-format', 'json', '--brief')
+        out = self.assert_output(
+            'verify-brief.json', '--output-format', 'json', '--brief'
+        )
         data = loads(out)
         self.assertEqual({'glossary', 'zones'}, set(data))
         for zone in data['zones'].values():
             self.assertEqual({'error', 'verdict'}, set(zone))
 
-        _, out, _ = self.run_main(
-            '--output-format', 'json', '--problems-only', *self.BOTH
+        out = self.assert_output(
+            'verify-problems-only.json',
+            '--output-format',
+            'json',
+            '--problems-only',
+            *self.BOTH,
         )
         data = loads(out)
         self.assertEqual(['example.net.'], list(data['zones']))
@@ -214,11 +243,11 @@ class TestOutput(CommandTestCase):
         )
 
     def test_no_zones(self):
-        with patch('octodns.manager.Manager.dnssec_details', lambda _: {}):
-            status, out, _ = self.run_main()
+        with self.config({'zones': {'example.org.': {}}}) as config:
+            status, out, _ = self.run_main(config=config)
             self.assertEqual(0, status)
             self.assertTrue(out.startswith('There are no zones to check.'))
-            _, out, _ = self.run_main('--output-format', 'json')
+            _, out, _ = self.run_main('--output-format', 'json', config=config)
             self.assertEqual({'zones': {}, 'glossary': {}}, loads(out))
 
     def test_readme(self):
@@ -356,16 +385,144 @@ class TestZones(CommandTestCase):
                     'valid: '
                 )
             )
-        # core has checked the provider's, unless something's wrong with that
-        with patch(
-            f'{VERIFY}.provider_keys',
-            lambda _: type('Keys', (), {'candidates': ('nope',)}),
-        ):
-            zone, _ = self.zone('example.com.')
+
+    def test_invalid_provider_ds(self):
+        # core takes it, dnspython knows how long that digest has to be
+        with self.config(
+            {}, keys={'example.com.': [{'ds': ['1 13 3 ab']}]}
+        ) as config:
+            status, out, _ = self.run_main('example.com.', config=config)
+        self.assertEqual(2, status)
         self.assertIn(
-            'the DS record "nope" from your DNS provider isn\'t valid',
-            zone['error'],
+            '  the DS record "1 13 3 ab" from your DNS provider (signer) isn\'t '
+            'valid: ',
+            out,
         )
+        self.assertEqual([], self.asked)
+
+    def test_all_zones(self):
+        # what's wrong with one zone doesn't keep the others from being checked
+        enabled = {'enabled': True}
+        good = {'sources': ['plain'], 'targets': ['signer']}
+        zones = {
+            'example.net.': {**good, 'dnssec': enabled},
+            'unknown.example.': {
+                **good,
+                'dnssec': enabled,
+                'targets': ['nope'],
+            },
+            'typo.example.': {**good, 'dnssec': {'enable': True}},
+            'odd.example.': {**good, 'dnssec': 'yes'},
+            'both.example.': {'alias': 'example.net.', 'dnssec': enabled},
+            'none.example.': None,
+            # these don't have it enabled
+            'off.example.': {**good, 'dnssec': {'enabled': False}},
+            'listed.example.': {
+                **good,
+                'dnssec': {'enabled': False, 'targets': ['signer']},
+            },
+            'empty.example.': {**good, 'dnssec': {}},
+            'plain.example.': good,
+            'lost.example.': {'alias': 'nope.example.'},
+            # it follows its source, one that's dynamic too
+            'example.com.': {'alias': 'example.org.'},
+            '*.org.': {
+                'sources': ['lister'],
+                'targets': ['signer'],
+                'glob': '*.org.',
+                'dnssec': enabled,
+            },
+            '*.fails.': {
+                'sources': ['plain'],
+                'targets': ['signer'],
+                'dnssec': enabled,
+            },
+        }
+        changes = {
+            'zones': zones,
+            'providers': {
+                'signer': {'class': 'signers.DnssecProvider'},
+                'plain': {'class': 'signers.PlainProvider'},
+                'lister': {
+                    'class': 'signers.ListProvider',
+                    'zones': ['example.org.', 'example.net.'],
+                },
+            },
+        }
+        with self.config(changes) as config:
+            with patch('signers.ListProvider.asked', []) as asked:
+                status, out, _ = self.run_main(
+                    '--output-format', 'json', config=config
+                )
+                # not again for each zone
+                self.assertEqual(['lister'], asked)
+        self.assertEqual(1, status)
+        found = loads(out)['zones']
+        self.assertEqual(
+            {'example.net.', 'example.com.', 'example.org.'},
+            {zone for zone, _, _ in self.asked},
+        )
+        self.assertEqual('broken', found['example.net.']['verdict']['status'])
+        errors = {n: z['error'] for n, z in found.items() if z['error']}
+        for zone, expected in (
+            ('unknown.example.', 'unknown target: nope'),
+            ('typo.example.', 'unknown keys: enable'),
+            ('odd.example.', 'must be a mapping'),
+            ('both.example.', 'cannot set dnssec'),
+            ('none.example.', 'not found in config'),
+            ('*.fails.', 'does not support `list_zones`'),
+        ):
+            self.assertIn(expected, errors.pop(zone))
+        self.assertEqual({}, errors)
+        self.assertEqual(9, len(found))
+
+    def test_no_first_ds(self):
+        # there's no DS record to list, it's told why
+        with self.config({}, keys={}, state=SIGNING) as config:
+            _, out, _ = self.run_main('example.com.', config=config)
+        self.assertIn('example.com. Not protected yet\n', out)
+        self.assertNotIn('First DS', out)
+        self.assertIn('octoDNS didn\'t get the zone\'s keys from your', out)
+
+        ksk, zsk = (key[1].to_text() for key in (KSK, ZSK))
+        for signer, expected in (
+            (
+                {
+                    'keys': {
+                        'example.com.': [{'dnskey': ksk, 'state': 'published'}]
+                    }
+                },
+                'signer reports no key that\'s ready',
+            ),
+            (
+                {
+                    'keys': {
+                        'example.com.': [{'dnskey': zsk, 'state': 'active'}]
+                    }
+                },
+                'signer only reports keys without the SEP flag',
+            ),
+            (
+                {'error': {'example.com.': 'no\nway'}},
+                'because looking that up failed (no way)',
+            ),
+            (
+                {
+                    'state': {
+                        'example.com.': {
+                            'signing': True,
+                            'ds_withdrawal_requested': True,
+                        }
+                    }
+                },
+                'signer isn\'t ready for a DS record, it\'s about to stop',
+            ),
+        ):
+            with self.config({}, **{'state': SIGNING, **signer}) as config:
+                _, out, _ = self.run_main('example.com.', config=config)
+            self.assertIn('First DS: no go\n', out)
+            self.assertIn(expected, out)
+            self.assertNotIn('no DS record to publish yet', out)
 
 
 class TestExitStatus(CommandTestCase):
@@ -426,6 +583,70 @@ class TestExitStatus(CommandTestCase):
         self.assertEqual(1, status)
 
 
+class TestWrite(CommandTestCase):
+    @contextmanager
+    def closed_pipe(self, **kwargs):
+        # whoever read it is gone
+        read, write = pipe()
+        close(read)
+        out = open(write, 'w', **kwargs)
+        yield out
+        # Python tries what's left again when it exits, that goes nowhere
+        out.close()
+
+    def test_closed_pipe(self):
+        for zones, expected in (
+            (['example.com.'], 2),
+            # what was found counts
+            (['example.net.', 'example.com.'], 1),
+            (['example.com.', 'example.net.'], 2),
+        ):
+            for more in ([], ['--brief']):
+                with self.closed_pipe() as out:
+                    status, _, err = self.run_main(*more, *zones, stdout=out)
+                # that's no error
+                self.assertEqual((expected, ''), (status, err))
+        # it's all there by then
+        with self.closed_pipe() as out:
+            status, _, _ = self.run_main('--output-format', 'json', stdout=out)
+        self.assertEqual(1, status)
+
+    def test_disk_full(self):
+        for zone, expected in (('example.com.', 2), ('example.net.', 1)):
+            with self.closed_pipe() as out:
+                full = OSError(28, 'No space left on device')
+                with patch.object(out, 'flush', side_effect=full):
+                    status, _, err = self.run_main(zone, stdout=out)
+            self.assertEqual(expected, status)
+            self.assertEqual(
+                'octodns-dnssec-verify: error: OSError: [Errno 28] No space '
+                'left on device\n',
+                err,
+            )
+
+    def test_other_broken_pipe(self):
+        # one that isn't the output's is told
+        with patch(f'{VERIFY}.Manager', side_effect=BrokenPipeError('nope')):
+            status, _, err = self.run_main()
+        self.assertEqual(2, status)
+        self.assertIn('BrokenPipeError: nope', err)
+
+    def test_ascii(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'out'
+            for args, expected in (
+                (['--brief'], 'n\\xf6pe. Not checked\n'),
+                ([], 'Requested zone "n\\xf6pe." not found in config\n'),
+                (['--output-format', 'json'], '"n\\u00f6pe."'),
+            ):
+                with open(path, 'w', encoding='ascii') as out:
+                    status, _, err = self.run_main(
+                        *args, 'example.net.', 'n\xf6pe.', stdout=out
+                    )
+                self.assertEqual((1, ''), (status, err))
+                self.assertIn(expected, path.read_text())
+
+
 class TestArguments(CommandTestCase):
     def test_help(self):
         status, out, _ = self.run_main('--help')
@@ -477,17 +698,16 @@ class TestArguments(CommandTestCase):
         )
         self.assertEqual([], self.asked)
 
-    def test_output_fails(self):
-        # whoever read it is gone
-        read, write = pipe()
-        close(read)
-        out = open(write, 'w')
-        status, _, err = self.run_main('example.com.', stdout=out)
-        self.assertEqual(2, status)
-        self.assertIn('error: BrokenPipeError: ', err)
-        self.assertEqual(1, err.count('\n'))
-        # Python tries what's left again when it exits, that goes nowhere
-        out.close()
+    def test_json_logs(self):
+        # they would end up in the JSON
+        status, out, err = self.run_main(
+            '--output-format', 'json', '--log-stream-stdout'
+        )
+        self.assertEqual((2, ''), (status, out))
+        self.assertIn('error: --log-stream-stdout can\'t be used with', err)
+        self.assertEqual([], self.asked)
+        status, _, _ = self.run_main('--log-stream-stdout', 'example.com.')
+        self.assertEqual(0, status)
 
     def test_invalid_config(self):
         for args in ((), ('--output-format', 'json')):
@@ -498,3 +718,208 @@ class TestArguments(CommandTestCase):
                     'octodns-dnssec-verify: error: FileNotFoundError: '
                 )
             )
+
+
+class TestUntrusted(CommandTestCase):
+    '''
+    Whatever comes from somewhere else and wherever it goes, it can't do
+    anything there.
+    '''
+
+    ODD = 'x\x1b[2J\ny\\z'
+    ESCAPED = 'x\\027[2J\\010y\\\\z'
+
+    def assert_safe(self, *outputs):
+        for output in outputs:
+            for c in output:
+                self.assertTrue(c.isprintable() or c == '\n', repr(output))
+            # nothing passes for a line of its own, or for something escaped
+            self.assertNotRegex(output, r'(?m)^y')
+            self.assertNotRegex(output, r'(?<!\\)\\z')
+
+    def outputs(self, *args, **kwargs):
+        # all ways out
+        for more in (
+            [],
+            ['--brief'],
+            ['--output-format', 'json'],
+            ['--debug'],
+            ['--debug', '--log-stream-stdout'],
+        ):
+            _, out, err = self.run_main(*more, *args, **kwargs)
+            self.assert_safe(out, err)
+            if 'json' in more:
+                loads(out)
+            yield out + err
+
+    def test_arguments(self):
+        for args in (
+            [f'--bogus={self.ODD}'],
+            ['--timeout', self.ODD],
+            ['--method', self.ODD],
+            ['--output-format', self.ODD],
+            ['--logging-config', self.ODD],
+        ):
+            status, out, err = self.run_main(*args)
+            self.assertEqual((2, ''), (status, out))
+            self.assertRegex(err, r'\\(027|x1b)\[2J')
+            self.assert_safe(err)
+        status, _, err = self.run_main(config=self.ODD)
+        self.assertEqual(2, status)
+        self.assertRegex(err, r'\\(027|x1b)\[2J')
+        self.assert_safe(err)
+
+    def test_zone(self):
+        for output in self.outputs(self.ODD):
+            self.assertIn('\\027[2J', output)
+
+    def test_distinct_zones(self):
+        # one that has what another one is escaped to isn't the same
+        zones = ['a\x1b.', 'a\\027.', 'a\\\\027.']
+        status, out, _ = self.run_main('--output-format', 'json', *zones)
+        self.assertEqual(2, status)
+        self.assertEqual(
+            ['a\\027.', 'a\\\\027.', 'a\\\\\\\\027.'], list(loads(out)['zones'])
+        )
+        _, out, _ = self.run_main('--brief', *zones)
+        self.assertEqual(3, len(set(out.splitlines())))
+
+    def test_config(self):
+        # names in it, of a zone, a target and a provider
+        key = {'dnskey': KSK[1].to_text(), 'state': 'active'}
+        odd = {'class': 'signers.DnssecProvider', 'keys': {}}
+        good = {'sources': ['plain'], 'dnssec': {'enabled': True}}
+        with self.config({}) as path:
+            data = loads(Path(path).read_text())
+        providers = {**data['providers'], self.ODD: odd}
+        for zones in (
+            {f'{self.ODD}.': {**good, 'targets': ['signer']}},
+            {'example.com.': {**good, 'targets': [self.ODD]}},
+            {'example.com.': {**good, 'targets': [f'{self.ODD}2']}},
+            {f'*.{self.ODD}': {**good, 'targets': ['signer']}},
+        ):
+            for keys in (
+                {},
+                {'example.com.': [key]},
+                {'example.com.': [{'ds': ['1 13 3 ab']}]},
+            ):
+                odd['keys'] = keys
+                self.zones[f'{self.ODD}.'] = Exception('nope'), None
+                with self.config(
+                    {'zones': zones, 'providers': providers}
+                ) as config:
+                    list(self.outputs(config=config))
+
+    def test_provider(self):
+        # what its API says, and keys that it makes up
+        for error in (self.ODD, f'%s {self.ODD} %d'):
+            with self.config({}, error={'example.com.': error}) as config:
+                for output in self.outputs('example.com.', config=config):
+                    # core logs it before it's told
+                    self.assertIn('\\027[2J', output)
+        for key in (
+            {'dnskey': self.ODD},
+            {'ds': [self.ODD]},
+            {'state': self.ODD, 'ds': [OLD_DS]},
+            {self.ODD: 1},
+        ):
+            with self.config({}, keys={'example.com.': [key]}) as config:
+                list(self.outputs('example.com.', config=config))
+
+    def test_dns(self):
+        odd = dns.exception.DNSException(self.ODD)
+        gone = seen(
+            'example.com.', servers=(), delegation=None, delegation_error=odd
+        )
+        errors = {dns.name.from_text('ns3.'): self.ODD}
+        for found in (
+            (odd, None),
+            (ValueError(self.ODD), None),
+            (seen('example.com.'), odd),
+            (seen('example.com.'), [self.ODD]),
+            (gone, None),
+            (seen('example.com.', nameserver_errors=errors), []),
+        ):
+            self.zones['example.com.'] = found
+            full, *_ = self.outputs('example.com.')
+            self.assertIn('\\027[2J', full)
+
+    def test_logging_config(self):
+        # whatever handlers and formatters that sets up
+        with TemporaryDirectory() as directory:
+            log = join(directory, 'log')
+            path = join(directory, 'logging.yaml')
+            config = {
+                'version': 1,
+                'disable_existing_loggers': False,
+                'formatters': {'own': {'format': '%(message)s'}},
+                'handlers': {
+                    'own': {
+                        'class': 'logging.FileHandler',
+                        'filename': log,
+                        'formatter': 'own',
+                    }
+                },
+                'root': {'level': 'DEBUG', 'handlers': ['own']},
+            }
+            Path(path).write_text(dumps(config))
+            logger = getLogger('test')
+
+            def fail(*args):
+                try:
+                    raise ValueError(self.ODD)
+                except ValueError:
+                    logger.warning('%s', self.ODD, exc_info=True)
+                    # it's a mistake, that's told as well
+                    logger.warning('%d %d', self.ODD)
+                    logger.warning(self.ODD, stack_info=True)
+                    raise
+
+            handlers = []
+            with patch(f'{VERIFY}.check_zone', fail):
+                with patch(
+                    'logging.FileHandler.__init__',
+                    lambda h, *a, **k: handlers.append(h)
+                    or FILE_HANDLER(h, *a, **k),
+                ):
+                    status, out, err = self.run_main(
+                        '--logging-config', path, 'example.com.'
+                    )
+            for handler in handlers:
+                handler.close()
+            written = Path(log).read_text()
+        self.assertEqual((2, ''), (status, err))
+        self.assert_safe(out, written)
+        self.assertIn(self.ESCAPED, written.splitlines())
+        self.assertIn('ValueError: x\\027[2J', written)
+        self.assertIn('%d %d (', written)
+
+    def test_records(self):
+        # formatters can use any of what a record has
+        records = []
+
+        class Keep(Handler):
+            def emit(self, record):
+                records.append(record)
+
+        def fail(*args):
+            getLogger().addHandler(Keep())
+            try:
+                raise ValueError(self.ODD)
+            except ValueError:
+                getLogger(self.ODD).warning(
+                    '%s', self.ODD, exc_info=True, stack_info=True
+                )
+
+        with patch(f'{VERIFY}.check_zone', fail):
+            self.run_main('--debug', 'example.com.')
+        record = records[0]
+        self.assertEqual((), record.args)
+        self.assertIsNone(record.exc_info)
+        for value in (
+            record.name,
+            record.msg,
+            record.exc_text,
+            record.stack_info,
+        ):
+            self.assertTrue(value.isprintable(), value)

@@ -4,7 +4,13 @@ never changes anything.
 '''
 
 from argparse import ArgumentTypeError, RawDescriptionHelpFormatter
-from logging import WARNING, getLogger
+from logging import (
+    WARNING,
+    Formatter,
+    getLogger,
+    getLogRecordFactory,
+    setLogRecordFactory,
+)
 from os import devnull, dup2
 from sys import stdout
 from time import time
@@ -19,11 +25,12 @@ from octodns.dnssec import parent_ds
 from octodns.manager import Manager, ManagerException
 
 from .. import texts
-from ..explain import escaped, explain
+from ..explain import escaped, escaped_name, explain
 from ..observe import ZONE_BUDGET, Budget, observe
-from ..provider import add_provider, provider_keys
+from ..provider import InvalidRecordError, add_provider, provider_keys
 from ..render import FORMATS, Result
 from ..verdict import BROKEN, evaluate
+from ..zones import enabled_zones
 
 log = getLogger('DnssecVerify')
 
@@ -32,8 +39,8 @@ EPILOG = '''\
 exit status:
   0  no zone is broken and all of them could be checked
   1  at least one zone is broken
-  2  no zone is broken, but at least one couldn't be checked, or the arguments
-     or the config are invalid
+  2  no zone was found to be broken, but at least one couldn't be checked, the
+     arguments or the config are invalid, or the output couldn't be written
 
 Zones that aren't signed, aren't protected yet, aren't delegated, or can't be
 fully verified don't change the exit status.
@@ -56,15 +63,63 @@ def _error(e):
     return f'{name}: {message}' if message else name
 
 
-def _check_ds(records, source):
+def _escape_logs():
+    # Core and providers log what APIs say as it is. Whatever the handlers and
+    # formatters are, also with --logging-config, they get records without
+    # anything that could do something to a terminal or pass for another line.
+    # Tracebacks quote it too.
+    factory = getLogRecordFactory()
+    formatter = Formatter()
+
+    def create(*args, **kwargs):
+        record = factory(*args, **kwargs)
+        try:
+            message = record.getMessage()
+        except Exception:
+            # what's logged doesn't fit its format
+            message = f'{record.msg} {record.args}'
+        record.msg, record.args = escaped(message), ()
+        # providers have their id from the config in it
+        record.name = escaped(record.name)
+        if record.exc_info:
+            # formatters use this when it's there
+            record.exc_text = escaped(
+                formatter.formatException(record.exc_info)
+            )
+            record.exc_info = None
+        if record.stack_info:
+            record.stack_info = escaped(record.stack_info)
+        return record
+
+    setLogRecordFactory(create)
+
+
+def _invalid_record(rdtype, record, source, e):
+    return ZoneError(
+        texts.INVALID_RECORD.format(
+            type=dns.rdatatype.to_text(rdtype),
+            record=record,
+            source=source,
+            error=_error(e),
+        )
+    )
+
+
+def _provider_keys(details):
+    try:
+        return provider_keys(details)
+    except InvalidRecordError as e:
+        source = texts.FROM_PROVIDER.format(provider=e.provider)
+        raise _invalid_record(e.rdtype, e.record, source, e.__cause__) from e
+
+
+def _check_parent_ds(records):
     for record in records or ():
         try:
             dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.DS, record)
         except (dns.exception.DNSException, ValueError) as e:
-            raise ZoneError(
-                texts.INVALID_DS.format(
-                    record=record, source=source, error=_error(e)
-                )
+            raise _invalid_record(
+                dns.rdatatype.DS, record, texts.FROM_PARENT, e
             ) from e
 
 
@@ -76,8 +131,8 @@ def _parent_ds(zone_name, method, observation):
         if observation.not_delegated is None:
             log.warning(
                 'parent_ds: zone=%s, the lookup failed: %s',
-                zone_name,
-                escaped(_error(e)),
+                escaped_name(zone_name),
+                _error(e),
             )
         return None
 
@@ -99,28 +154,15 @@ def check_zone(zone_name, details, method, timeout):
 
     :rtype: ~octodns_dnssec_verify.explain.Explanation
 
-    :raises ZoneError: When a DS record can't be read.
+    :raises ZoneError: When a DS record or a provider's key can't be read.
     '''
-    provider = provider_keys(details)
+    provider = _provider_keys(details)
     candidates = None if provider is None else provider.candidates
-    _check_ds(candidates, texts.FROM_PROVIDER)
     observation = observe(zone_name, method, Budget(timeout))
     found = _parent_ds(zone_name, method, observation)
-    _check_ds(found, texts.FROM_PARENT)
+    _check_parent_ds(found)
     evaluation = evaluate(observation, found, time(), candidates)
     return explain(add_provider(evaluation, provider))
-
-
-def _all_details(manager, zones):
-    # each zone's name, and a function and its argument to get a dict with only
-    # its details. Zones that are named are looked up one by one, so that one
-    # that fails doesn't keep the others from being checked.
-    if zones:
-        for zone in dict.fromkeys(zones):
-            yield zone, manager.dnssec_details, [zone]
-    else:
-        for zone, details in manager.dnssec_details().items():
-            yield zone, dict, {zone: details}
 
 
 def check_zones(manager, zones, method, timeout):
@@ -140,19 +182,29 @@ def check_zones(manager, zones, method, timeout):
 
     :rtype: iterator of ~octodns_dnssec_verify.render.Result
     '''
+    names, failed = (zones, {}) if zones else enabled_zones(manager)
     seen = set()
-    for zone, get, arg in _all_details(manager, zones):
+    for zone in dict.fromkeys(names):
         try:
-            ((zone, found),) = get(arg).items()
+            ((zone, found),) = manager.dnssec_details([zone]).items()
             # it can be named in more than one way
-            if zone in seen:
+            if zone in seen or not zones and found['enabled'] is not True:
                 continue
             seen.add(zone)
             result = Result(zone, check_zone(zone, found, method, timeout))
         except Exception as e:
-            log.debug('check_zones: zone=%s, failed', zone, exc_info=True)
+            log.debug(
+                'check_zones: zone=%s, failed',
+                escaped_name(zone),
+                exc_info=True,
+            )
             result = Result(zone, error=_error(e))
         yield result
+    for zone, e in failed.items():
+        log.debug(
+            'check_zones: zone=%s, failed', escaped_name(zone), exc_info=e
+        )
+        yield Result(zone, error=_error(e))
 
 
 def seconds(value):
@@ -163,26 +215,32 @@ def seconds(value):
     return ret
 
 
+class _Parser(ArgumentParser):
+    def error(self, message):
+        # it quotes the arguments
+        super().error(escaped(message))
+
+
 def _parser():
-    parser = ArgumentParser(
+    parser = _Parser(
         prog=PROG,
         description=__doc__,
         epilog=EPILOG,
         formatter_class=RawDescriptionHelpFormatter,
     )
     parser.add_argument(
-        '--config-file',
-        required=True,
-        help='The Manager configuration file to use',
+        '--config-file', required=True, help='The octoDNS config file'
     )
     parser.add_argument(
         '--method',
         choices=['resolver', 'authoritative'],
         default='resolver',
-        help='How to find each zone\'s delegation, DS records and '
-        'nameservers\' addresses: ask the system\'s resolver, or ask the '
-        'authoritative servers starting at the root. The zone\'s nameservers '
-        'are always asked directly (default: %(default)s)',
+        help='How to find the parent zone\'s nameservers, and each zone\'s DS '
+        'records and nameservers\' addresses: ask the system\'s resolver, '
+        'whose answers can be cached, or ask the authoritative servers '
+        'starting at the root. Which nameservers a zone has is always asked at '
+        'the parent zone\'s, and the zone\'s records at its own (default: '
+        '%(default)s)',
     )
     parser.add_argument(
         '--timeout',
@@ -196,7 +254,8 @@ def _parser():
         '--output-format',
         choices=sorted(FORMATS, reverse=True),
         default='text',
-        help='Output format (default: %(default)s)',
+        help='Output format, json can\'t be used with --log-stream-stdout '
+        '(default: %(default)s)',
     )
     parser.add_argument(
         '--brief',
@@ -208,8 +267,8 @@ def _parser():
         '--problems-only',
         action='store_true',
         default=False,
-        help='Only show problems, warnings and what couldn\'t be checked, and '
-        'the zones that have any',
+        help='Only show zones that have problems, warnings or something that '
+        'couldn\'t be checked, and only those findings',
     )
     parser.add_argument(
         'zone',
@@ -221,18 +280,37 @@ def _parser():
     return parser
 
 
+class _OutputError(Exception):
+    '''
+    The output can't be written.
+    '''
+
+
 def _write(parts):
-    # all output goes through here
+    # All output goes through here. It's escaped, but not everything that's
+    # printable can be printed everywhere.
+    encoding = stdout.encoding or 'utf-8'
     for part in parts:
+        part = part.encode(encoding, 'backslashreplace').decode(encoding)
         try:
             stdout.write(part)
             stdout.flush()
-        except OSError:
+        except OSError as e:
             # Python tries what's left again when it exits, and has an exit
             # status of its own for when that fails too
             with open(devnull, 'w') as fh:
                 dup2(fh.fileno(), stdout.fileno())
-            raise
+            raise _OutputError from e
+
+
+def _status(results):
+    if any(
+        result.explanation is not None
+        and result.explanation.verdict.status == BROKEN
+        for result in results
+    ):
+        return 1
+    return 2 if any(result.error is not None for result in results) else 0
 
 
 def main():
@@ -242,6 +320,7 @@ def main():
     :return: The exit status.
     :rtype: int
     '''
+    _escape_logs()
     parser = _parser()
     results = []
 
@@ -254,6 +333,11 @@ def main():
         # this also sets up logging, which can fail. It exits by itself when
         # there's something wrong with the arguments.
         args = parser.parse_args(WARNING)
+        if args.output_format == 'json' and args.log_stream_stdout:
+            parser.error(
+                '--log-stream-stdout can\'t be used with --output-format json, '
+                'it puts log lines into the JSON'
+            )
         manager = Manager(args.config_file)
         found = check_zones(manager, args.zone, args.method, args.timeout)
         _write(
@@ -262,14 +346,15 @@ def main():
             )
         )
     except Exception as e:
-        # Python's own exit status for this is the one for a broken zone
+        # Python's own exit status for this is the one for a broken zone, it's
+        # that when one was found before this
         log.debug('main: failed', exc_info=True)
-        parser.exit(2, f'{PROG}: error: {escaped(_error(e))}\n')
+        message = f'{PROG}: error: {escaped(_error(e.__cause__ or e))}\n'
+        if isinstance(e, _OutputError) and isinstance(
+            e.__cause__, BrokenPipeError
+        ):
+            # nobody reads the output any more, that's no error
+            message = None
+        parser.exit(_status(results) or 2, message)
 
-    if any(
-        result.explanation is not None
-        and result.explanation.verdict.status == BROKEN
-        for result in results
-    ):
-        return 1
-    return 2 if any(result.error is not None for result in results) else 0
+    return _status(results)

@@ -9,7 +9,7 @@ from json import dumps
 
 from . import texts
 from .checks import PROBLEM, SKIPPED, WARNING
-from .explain import Explanation, escaped, escaped_name, glossary
+from .explain import Explanation, escaped, glossary
 from .verdict import BROKEN, UNDELEGATED, UNVERIFIED
 
 # what's left with only problems
@@ -23,7 +23,8 @@ class Result:
     What came of checking a zone.
     '''
 
-    #: The zone's name.
+    #: The zone's name, or what was given for one. It's escaped here, with its
+    #: backslashes, so that no two are the same after that.
     zone: str
     #: None when it couldn't be checked.
     explanation: Explanation | None = None
@@ -69,7 +70,7 @@ def _title(result):
 
 
 def _zone_lines(result, problems_only):
-    yield f'{escaped_name(result.zone)} {_title(result)}'
+    yield f'{escaped(result.zone)} {_title(result)}'
     explanation = result.explanation
     if explanation is None:
         yield f'  {escaped(result.error)}'
@@ -126,7 +127,7 @@ def text(results, brief=False, problems_only=False):
         if not _shown(result, problems_only):
             continue
         if brief:
-            yield _text([f'{escaped_name(result.zone)} {_title(result)}'])
+            yield _text([f'{escaped(result.zone)} {_title(result)}'])
             continue
         yield _text([*_zone_lines(result, problems_only), ''])
         parts += _parts(result, brief, problems_only)
@@ -214,7 +215,7 @@ def json(results, brief=False, problems_only=False):
     parts = [p for r in shown for p in _parts(r, brief, problems_only)]
     data = {
         'zones': {
-            escaped_name(result.zone): _zone_json(result, brief, problems_only)
+            escaped(result.zone): _zone_json(result, brief, problems_only)
             for result in shown
         },
         'glossary': {term.title: term.text for term in glossary(*parts)},

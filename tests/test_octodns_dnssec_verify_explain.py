@@ -593,6 +593,7 @@ class TestVocabulary(TestCase):
             *texts.KEY_PROBLEMS,
             *texts.NAMESERVER_REASONS,
             *texts.SIGNATURE_REASONS,
+            *texts.PROVIDER_BLOCKERS,
             *texts.PROVIDER_KEY_REASONS,
             *texts.BLOCKERS,
             *(r for found in texts.SERVER_REASONS.values() for r in found),
@@ -1691,7 +1692,9 @@ class TestExplain(TestCase):
         (line,) = found.details
         self.assertIn('the parent zone lists for it couldn\'t be seen', line)
         found = explain(look_up(ns1(), parent_ds=(), **shared)).verdict
-        self.assertEqual(1, len(found.details))
+        self.assertEqual(2, len(found.details))
+        # that's all there is to say of its first DS record
+        self.assertIn('didn\'t get the zone\'s keys', found.details[1])
 
     def test_shared_delegation(self):
         delegation = Delegation(PARENT, [NS1], {}, True)
@@ -1734,7 +1737,7 @@ class TestExplain(TestCase):
         ):
             found = look_up(*servers, parent_ds=())
             tag = found.verdict.closest.rdata.key_tag
-            (line,) = explain(found).verdict.details
+            line, _ = explain(found).verdict.details
             self.assertTrue(
                 line.startswith(
                     f'The closest DS record, for the key with key tag {tag}, '

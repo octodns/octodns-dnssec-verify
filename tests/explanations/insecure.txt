@@ -14,7 +14,7 @@ signed.tests. Not protected
 First DS: no go
   The zone isn't known to be ready for a DS record in the parent zone yet.
   If one is published before this is sorted out, the zone may stop working for people who use validating resolvers.
-  - There's no DS record to publish yet. Your DNS provider has one once it signs the zone and is done with any changes to that.
+  - There's no DS record to publish yet, because your DNS provider reports no key that's ready for one. It does once it signs the zone and is done with any changes to that.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): a record or signature that a signed zone has is missing. With a DS record, validating resolvers that ask there reject the zone.
 
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.

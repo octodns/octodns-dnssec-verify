@@ -39,3 +39,19 @@ class PlainProvider(BaseProvider):
     def __init__(self, id):
         self.log = getLogger(f'PlainProvider[{id}]')
         super().__init__(id)
+
+
+class ListProvider(PlainProvider):
+    '''
+    One that says which zones there are.
+    '''
+
+    asked = []
+
+    def __init__(self, id, zones):
+        super().__init__(id)
+        self.zones = zones
+
+    def list_zones(self):
+        self.asked.append(self.id)
+        return self.zones

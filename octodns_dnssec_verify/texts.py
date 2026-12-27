@@ -65,7 +65,20 @@ from .checks import (
     ZONE_SIGNED,
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED, UNREACHABLE
-from .provider import KEYS_NOT_REPORTED, NOT_REPORTED, NOT_SERVED
+from .provider import (
+    CANT_COMPARE,
+    IN_PROGRESS,
+    KEYS_NOT_IN_USE,
+    KEYS_NOT_REPORTED,
+    KEYS_WITHOUT_SEP,
+    NOT_READY,
+    NOT_REPORTED,
+    NOT_SERVED,
+    NOT_SIGNING,
+    PROVIDER_FAILED,
+    SIGNING_UNKNOWN,
+    WITHDRAWING,
+)
 from .validate import (
     BAD_PROTOCOL,
     CHECK_LIMIT,
@@ -321,6 +334,14 @@ REJECT_THERE = (
 ACCEPT_CHECKED = '[[validating]] accept the zone from <<every checked>>'
 REJECT_CHECKED = (
     '[[validating]] reject the zone\'s answers from <<every checked>>'
+)
+
+#: In the details of a zone that isn't protected yet when no provider reports a
+#: DS record for it.
+NO_FIRST_DS = (
+    'Which [[ds]] the zone needs, and whether it\'s ready for that, isn\'t '
+    'known, because octoDNS didn\'t get the zone\'s keys from your DNS '
+    'provider. The provider may show the [[ds]] itself.'
 )
 
 #: What a verdict says, by its status and its first reason. Without one for that
@@ -784,6 +805,12 @@ FINDINGS = {
         'zone\'s keys change. If it lasts, some nameservers may belong to '
         'another DNS provider or not get updates.',
     ),
+    ('dnskey-provider', CANT_COMPARE): (
+        'It isn\'t known whether the nameservers serve the same [[dnskeys]] as '
+        'your DNS provider has.',
+        'For at least one key it only reports a [[ds]] with a [[digest]] type '
+        'that can\'t be checked on this computer.',
+    ),
     ('dnskey-provider', KEYS_NOT_REPORTED): (
         'The served [[dnskeys]] weren\'t compared with the keys that your DNS '
         'provider has, because it doesn\'t report them to octoDNS.',
@@ -931,6 +958,8 @@ PROVIDER_KEY_REASONS = {
     'DNS provider doesn\'t report it.',
     NOT_SERVED: '{Servers}: the key with [[tag]] {keys} isn\'t served, but '
     '{provider} reports it.',
+    UNKNOWN_DIGEST_TYPE: '{Servers}: a key with [[tag]] {keys} is served, but '
+    'it isn\'t known whether it\'s the one that {provider} reports.',
 }
 #: A provider, by its name in the config, whose keys aren't known.
 PROVIDER_ERROR = 'Looking up the keys at {provider} failed ({error}).'
@@ -1068,8 +1097,9 @@ BLOCKERS = {
     KEYS_NOT_SHARED: '{Servers}: the zone\'s [[soa]] has no [[signature]] '
     'that\'s known to be good with the keys on {keys_from}. Resolvers may '
     'keep the keys from there and use them for answers from here.',
-    NO_CANDIDATES: 'There\'s no [[ds]] to publish yet. Your DNS provider has '
-    'one once it signs the zone and is done with any changes to that.',
+    NO_CANDIDATES: 'There\'s no [[ds]] to publish yet, because your DNS '
+    'provider reports no key that\'s ready for one. It does once it signs the '
+    'zone and is done with any changes to that.',
     NO_MATCHING_KEY: '{Servers}: no usable key matches {ds}.',
     NOT_ANSWERED: '{Servers}: there aren\'t enough answers to tell whether a '
     '[[ds]] works there.',
@@ -1111,13 +1141,34 @@ ERROR_UNKNOWN = 'the reason isn\'t known'
 MISSING = 'There\'s no explanation for this: {key}.'
 
 #: The heading of a first DS record's part, by whether it's a go.
+#: What a provider has in the way of it, by the provider's name in the config.
+PROVIDER_BLOCKERS = {
+    IN_PROGRESS: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it\'s '
+    'still changing how it signs the zone.',
+    KEYS_NOT_IN_USE: 'Your DNS provider {provider} reports no key that\'s ready '
+    'for a [[ds]]. The key has to be in use for signing at every provider that '
+    'has it.',
+    KEYS_WITHOUT_SEP: 'Your DNS provider {provider} only reports keys without '
+    'the [[sep]], and octoDNS has no [[dss]] for those.',
+    PROVIDER_FAILED: 'It isn\'t known whether your DNS provider {provider} is '
+    'ready for a [[ds]], because looking that up failed ({error}).',
+    NOT_READY: 'Your DNS provider {provider} isn\'t ready for a [[ds]].',
+    NOT_SIGNING: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it '
+    'doesn\'t sign the zone.',
+    SIGNING_UNKNOWN: 'It isn\'t known whether your DNS provider {provider} is '
+    'ready for a [[ds]], because it doesn\'t tell whether it signs the zone.',
+    WITHDRAWING: 'Your DNS provider {provider} isn\'t ready for a [[ds]], it\'s '
+    'about to stop signing the zone.',
+}
 FIRST_DS_TITLES = {False: 'First DS: no go', True: 'First DS: go'}
 #: The status of a zone that something went wrong with.
 ZONE_NOT_CHECKED = 'Not checked'
 #: What went wrong when a DS record can't be read, and where that one is from.
-INVALID_DS = 'the DS record "{record}" from {source} isn\'t valid: {error}'
+INVALID_RECORD = (
+    'the {type} record "{record}" from {source} isn\'t valid: {error}'
+)
 FROM_PARENT = 'the parent zone'
-FROM_PROVIDER = 'your DNS provider'
+FROM_PROVIDER = 'your DNS provider ({provider})'
 #: After all zones, how many have which status.
 ZONES_CHECKED = 'Zones: {found}.'
 NO_ZONES = (

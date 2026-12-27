@@ -5,6 +5,7 @@ never changes anything.
 
 from argparse import ArgumentTypeError, RawDescriptionHelpFormatter
 from logging import WARNING, getLogger
+from os import devnull, dup2
 from sys import stdout
 from time import time
 
@@ -162,7 +163,7 @@ def seconds(value):
     return ret
 
 
-def _parse_args():
+def _parser():
     parser = ArgumentParser(
         prog=PROG,
         description=__doc__,
@@ -217,14 +218,21 @@ def _parse_args():
         help='Zones to check, by their names in the config with the trailing '
         'dot. All zones with dnssec.enabled set to true if none are given',
     )
-    return parser, parser.parse_args(WARNING)
+    return parser
 
 
 def _write(parts):
     # all output goes through here
     for part in parts:
-        stdout.write(part)
-        stdout.flush()
+        try:
+            stdout.write(part)
+            stdout.flush()
+        except OSError:
+            # Python tries what's left again when it exits, and has an exit
+            # status of its own for when that fails too
+            with open(devnull, 'w') as fh:
+                dup2(fh.fileno(), stdout.fileno())
+            raise
 
 
 def main():
@@ -234,7 +242,7 @@ def main():
     :return: The exit status.
     :rtype: int
     '''
-    parser, args = _parse_args()
+    parser = _parser()
     results = []
 
     def checked(found):
@@ -243,6 +251,9 @@ def main():
             yield result
 
     try:
+        # this also sets up logging, which can fail. It exits by itself when
+        # there's something wrong with the arguments.
+        args = parser.parse_args(WARNING)
         manager = Manager(args.config_file)
         found = check_zones(manager, args.zone, args.method, args.timeout)
         _write(

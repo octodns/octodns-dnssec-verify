@@ -7,8 +7,10 @@ from importlib.util import find_spec
 from io import StringIO
 from json import loads
 from logging import getLogger
-from os import environ
+from os import close, environ, pipe
+from os.path import join
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
@@ -97,7 +99,7 @@ class CommandTestCase(TestCase):
         }
         self.asked = []
 
-    def run_main(self, *args, config=CONFIG):
+    def run_main(self, *args, config=CONFIG, stdout=None):
         def observe(zone_name, method, budget):
             self.asked.append((zone_name, method, budget.seconds))
             found = self.zones[zone_name][0]
@@ -114,7 +116,8 @@ class CommandTestCase(TestCase):
 
         logger = getLogger()
         handlers, level = list(logger.handlers), logger.level
-        out, err = StringIO(), StringIO()
+        text, err = StringIO(), StringIO()
+        out = stdout or text
         argv = ['octodns-dnssec-verify', '--config-file', config, *args]
         try:
             with (
@@ -135,7 +138,7 @@ class CommandTestCase(TestCase):
         finally:
             logger.handlers[:] = handlers
             logger.setLevel(level)
-        return status, out.getvalue(), err.getvalue()
+        return status, text.getvalue(), err.getvalue()
 
 
 class TestOutput(CommandTestCase):
@@ -442,6 +445,49 @@ class TestArguments(CommandTestCase):
             self.assertEqual((2, ''), (status, out))
             self.assertIn(expected, err)
         self.assertEqual([], self.asked)
+
+    def test_invalid_logging_config(self):
+        with TemporaryDirectory() as directory:
+            path = join(directory, 'logging.yaml')
+            for content, expected in (
+                (None, 'FileNotFoundError: '),
+                ('version: [', 'ParserError: '),
+                ('version: 7', 'ValueError: Unsupported version: 7'),
+                ('', 'TypeError: '),
+            ):
+                if content is not None:
+                    with open(path, 'w') as fh:
+                        fh.write(content)
+                status, out, err = self.run_main('--logging-config', path)
+                # not the one for a broken zone
+                self.assertEqual((2, ''), (status, out))
+                self.assertEqual(1, err.count('\n'), err)
+                self.assertTrue(
+                    err.startswith(f'octodns-dnssec-verify: error: {expected}'),
+                    err,
+                )
+        # so can syslog
+        with patch(
+            'octodns.cmds.args.SysLogHandler', side_effect=OSError('no\x1b')
+        ):
+            status, _, err = self.run_main('--log-syslog')
+        self.assertEqual(
+            (2, 'octodns-dnssec-verify: error: OSError: no\\027\n'),
+            (status, err),
+        )
+        self.assertEqual([], self.asked)
+
+    def test_output_fails(self):
+        # whoever read it is gone
+        read, write = pipe()
+        close(read)
+        out = open(write, 'w')
+        status, _, err = self.run_main('example.com.', stdout=out)
+        self.assertEqual(2, status)
+        self.assertIn('error: BrokenPipeError: ', err)
+        self.assertEqual(1, err.count('\n'))
+        # Python tries what's left again when it exits, that goes nowhere
+        out.close()
 
     def test_invalid_config(self):
         for args in ((), ('--output-format', 'json')):

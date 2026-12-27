@@ -188,6 +188,11 @@ class TestObserve(ObserveTestCase):
                 'aa': True,
                 'answer': [rrset(str(ELSEWHERE), 'A', ADDR2)],
             },
+            # it has no IPv6 one
+            (ROOT, str(ELSEWHERE), 'AAAA'): dns_referral(
+                'example.', ['ns.example.'], {'ns.example.': [EXAMPLE]}
+            ),
+            (EXAMPLE, str(ELSEWHERE), 'AAAA'): {'aa': True},
             **signed_server(ADDR1, ns=(NS1, ELSEWHERE)),
             # its UDP response is truncated, it answers over TCP
             **signed_server(ADDR2, ns=(NS1, ELSEWHERE), tc=True),
@@ -293,8 +298,8 @@ class TestObserve(ObserveTestCase):
         )
         self.assertEqual(
             {
-                ELSEWHERE: 'couldn\'t look up its addresses: no answer, timed '
-                'out'
+                ELSEWHERE: 'couldn\'t look up all of its addresses: no answer, '
+                'timed out'
             },
             seen.nameserver_errors,
         )
@@ -437,7 +442,10 @@ class TestObserve(ObserveTestCase):
         )
         self.assert_statuses([(NS1, ADDR1, OK)], seen)
         self.assertEqual(
-            {NS1: 'couldn\'t look up its addresses: no answer, timed out'},
+            {
+                NS1: 'couldn\'t look up all of its addresses: no answer, '
+                'timed out'
+            },
             seen.nameserver_errors,
         )
 
@@ -445,6 +453,32 @@ class TestObserve(ObserveTestCase):
         seen, _, _, _ = self.observe(replies, 'resolver', RESOLVE)
         self.assert_statuses([(NS1, ADDR1, OK)], seen)
         self.assertEqual({}, seen.nameserver_errors)
+
+    def test_some_addresses_unknown(self):
+        # looking up the IPv6 addresses fails, those that are known are asked
+        # and the error's noted, with and without glue
+        answers = {
+            **RESOLVE,
+            (str(NS1), 'A'): [ADDR1],
+            (str(NS1), 'AAAA'): dns.exception.Timeout(),
+        }
+        for glue in ({}, {str(NS1): [ADDR1]}):
+            seen, _, _, _ = self.observe(
+                {
+                    (TLD, ZONE, 'NS'): dns_referral(ZONE, [str(NS1)], glue),
+                    **signed_server(ADDR1, ns=(NS1,)),
+                },
+                'resolver',
+                answers,
+            )
+            self.assert_statuses([(NS1, ADDR1, OK)], seen)
+            self.assertEqual(
+                {
+                    NS1: 'couldn\'t look up all of its addresses: no answer, '
+                    'timed out'
+                },
+                seen.nameserver_errors,
+            )
 
     def test_apex_only_nameserver(self):
         # the zone's own NS records name ns3 too, which the parent doesn't
@@ -458,8 +492,8 @@ class TestObserve(ObserveTestCase):
         seen, _, _, _ = self.observe(replies)
         self.assertEqual(
             {
-                NS3: 'couldn\'t look up its addresses: no usable response '
-                'from the servers for . to ns3.signed.tests. AAAA'
+                NS3: 'couldn\'t look up all of its addresses: no usable '
+                'response from the servers for . to ns3.signed.tests. A'
             },
             seen.nameserver_errors,
         )
@@ -612,7 +646,7 @@ class TestBudget(ObserveTestCase):
         )
         self.assertEqual(
             {
-                name: f'couldn\'t look up its addresses: {self.ran_out}'
+                name: f'couldn\'t look up all of its addresses: {self.ran_out}'
                 for name in (ELSEWHERE, NS1)
             },
             seen.nameserver_errors,

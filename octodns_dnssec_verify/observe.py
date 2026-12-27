@@ -23,6 +23,7 @@ from octodns.idna import idna_decode
 from .lookup import (
     EDNS_PAYLOAD,
     QUERY_TIMEOUT,
+    Addresses,
     Delegation,
     NotDelegatedError,
     find_delegation,
@@ -165,10 +166,10 @@ class ZoneObservation:
     delegation_error: dns.exception.DNSException | None = None
     #: One for each address of each nameserver.
     servers: tuple[ServerObservation, ...] = ()
-    #: Why a nameserver's own addresses aren't known. The addresses in the
-    #: parent's glue, if any, are in :attr:`servers` all the same, but it may
-    #: have others that were never asked. May quote DNS answers, escape it
-    #: before showing it.
+    #: Why a nameserver may have addresses that were never asked: looking up
+    #: some or all of them failed, or it has none. Those that are known, from
+    #: the lookup or the parent's glue, are in :attr:`servers` all the same.
+    #: May quote DNS answers, escape it before showing it.
     nameserver_errors: Mapping[dns.name.Name, str] = field(default_factory=dict)
     #: Whether anything wasn't checked because the zone's time ran out.
     budget_exhausted: bool = False
@@ -362,14 +363,16 @@ def observe(zone_name, method='resolver', budget=None):
             try:
                 budget.check()
                 found = nameserver_addresses(zone_name, ns_name, method)
-            except dns.exception.DNSException as e:
+            except BudgetExhaustedError as e:
+                found = Addresses([], e)
+            addresses.extend(a for a in found.addresses if a not in addresses)
+            if found.error is not None:
                 nameserver_errors[ns_name] = (
-                    f'couldn\'t look up its addresses: {_error(e)}'
+                    'couldn\'t look up all of its addresses: '
+                    f'{_error(found.error)}'
                 )
-            else:
-                addresses.extend(a for a in found if a not in addresses)
-                if not addresses:
-                    nameserver_errors[ns_name] = 'it has no addresses'
+            elif not addresses:
+                nameserver_errors[ns_name] = 'it has no addresses'
             # once the time has run out each is recorded as unchecked
             for address in addresses:
                 servers.append(

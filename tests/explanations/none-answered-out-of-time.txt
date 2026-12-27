@@ -4,9 +4,9 @@ signed.tests. Not verified
 [Not known] No nameserver returned any NS records for the zone.
   There's nothing to compare the delegation with.
 
-[Not known] None of the nameservers that were asked answered.
+[Not known] None of the nameservers that were asked gave a usable answer.
   Either they don't work, or this computer can't reach them. There can be others that do work. The check sends DNS queries straight to each nameserver, on port 53 over UDP and TCP, and some networks block that.
-  - Nameserver ns1.signed.tests. (10.3.0.1): at least one query wasn't answered (no answer, timed out).
+  - Nameserver ns1.signed.tests. (10.3.0.1): at least one query got no usable answer (no answer, timed out).
   - Nameserver ns2.signed.tests. (10.3.0.2): not fully checked (the 60 seconds allowed for the zone ran out).
   - The time for checking the zone ran out.
 

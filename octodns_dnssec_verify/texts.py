@@ -328,9 +328,9 @@ BY_SCOPE = {
     'none_answered': (
         'asked',
         (
-            'None of the zone\'s nameservers answered',
+            'None of the zone\'s nameservers gave a usable answer',
             None,
-            'None of the nameservers that were asked answered',
+            'None of the nameservers that were asked gave a usable answer',
             None,
         ),
     ),
@@ -1072,7 +1072,8 @@ NAMESERVER_REASONS = {
     LAME: '{Servers}: didn\'t answer for the zone ({error}).',
     NAMESERVER_ERROR: 'Nameserver {name}: not every address may have been '
     'checked ({error}).',
-    NO_ANSWER: '{Servers}: at least one query wasn\'t answered ({error}).',
+    NO_ANSWER: '{Servers}: at least one query got no usable answer '
+    '({error}).',
     NOT_ON_ALL: 'Nameserver {name} is in the [[delegation]], but '
     '<<not_on_all>>. It\'s in those on {servers}.',
     ONLY_AT_PARENT: 'Nameserver {name} is in the [[delegation]], but not in '
@@ -1083,11 +1084,10 @@ NAMESERVER_REASONS = {
     UNREACHABLE: '{Servers}: can\'t be reached from this computer ({error}).',
 }
 
-#: For NAMESERVER_ERROR when none of its addresses are known.
-NAMESERVER_NOT_ASKED = (
-    'Nameserver {name}: none of its addresses could be found ({error}), so it '
-    'wasn\'t asked.'
-)
+#: For NAMESERVER_ERROR when none of its addresses were asked. Only the error
+#: says why: there are none, they couldn't be looked up, or there are too many
+#: nameservers and nothing was looked up.
+NAMESERVER_NOT_CHECKED = 'Nameserver {name} wasn\'t checked ({error}).'
 
 _SIGNATURE_BY = (
     '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] '

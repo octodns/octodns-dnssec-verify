@@ -12,7 +12,7 @@ signed.tests. Broken
 
 [Warning] At least one of the zone's nameservers didn't answer as it should.
   Resolvers that get no answer from it have to try another one, which makes the zone slower.
-  - Nameserver ns2.signed.tests. (10.3.0.2): at least one query wasn't answered (timed out).
+  - Nameserver ns2.signed.tests. (10.3.0.2): at least one query got no usable answer (timed out).
 
 [OK] The parent zone has 1 DS record for the zone.
   - 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd

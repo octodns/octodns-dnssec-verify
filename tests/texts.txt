@@ -199,9 +199,9 @@ BY_SCOPE[zone_doesnt_work][2]
 BY_SCOPE[zone_doesnt_work][3]
     "the zone doesn't work there"
 BY_SCOPE[none_answered][0]
-    "None of the zone's nameservers answered"
+    "None of the zone's nameservers gave a usable answer"
 BY_SCOPE[none_answered][2]
-    'None of the nameservers that were asked answered'
+    'None of the nameservers that were asked gave a usable answer'
 BY_SCOPE[they_dont_work][0]
     "Either they don't work, and then the zone doesn't either, or this computer can't reach them."
 BY_SCOPE[they_dont_work][2]
@@ -731,7 +731,7 @@ NAMESERVER_REASONS[lame]
 NAMESERVER_REASONS[nameserver-error]
     'Nameserver {name}: not every address may have been checked ({error}).'
 NAMESERVER_REASONS[no-answer]
-    "{Servers}: at least one query wasn't answered ({error})."
+    '{Servers}: at least one query got no usable answer ({error}).'
 NAMESERVER_REASONS[not-on-all]
     "Nameserver {name} is in the [[delegation]], but <<not_on_all>>. It's in those on {servers}."
 NAMESERVER_REASONS[only-at-parent]
@@ -742,8 +742,8 @@ NAMESERVER_REASONS[unchecked]
     '{Servers}: not fully checked ({error}).'
 NAMESERVER_REASONS[unreachable]
     "{Servers}: can't be reached from this computer ({error})."
-NAMESERVER_NOT_ASKED
-    "Nameserver {name}: none of its addresses could be found ({error}), so it wasn't asked."
+NAMESERVER_NOT_CHECKED
+    "Nameserver {name} wasn't checked ({error})."
 SIGNATURE_REASONS[current]
     '{Servers}: the [[signature]] over the {rdtype} by the key with [[tag]] {keys} is valid until {expiration}.'
 SIGNATURE_REASONS[expired]

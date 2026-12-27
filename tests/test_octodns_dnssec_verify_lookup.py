@@ -188,6 +188,39 @@ class TestFindDelegation(LookupTestCase):
             self.assertEqual(TESTS, e.parent)
             self.assertTrue(e.exists)
 
+    def test_alias(self):
+        # it's an alias of a name that doesn't exist, NXDOMAIN is about that
+        # one, or that the server knows nothing about
+        for rcode in (dns.rcode.NXDOMAIN, dns.rcode.NOERROR):
+            for method in ('authoritative', 'resolver'):
+                e, _, _, _ = self.run_with(
+                    lambda: find_delegation(ZONE, method),
+                    {
+                        **to_tests(),
+                        (TLD, ZONE, 'NS'): {
+                            'aa': True,
+                            'rcode': rcode,
+                            'answer': [rrset(ZONE, 'CNAME', 'gone.tests.')],
+                        },
+                    },
+                    RESOLVE,
+                )
+                self.assertIsInstance(e, NotDelegatedError)
+                self.assertTrue(e.exists)
+                self.assertEqual(TESTS, e.parent)
+                self.assertIn('it\'s a name inside tests.', str(e))
+
+    def test_root(self):
+        for method in ('authoritative', 'resolver'):
+            e, servers, resolve_mock, _ = self.run_with(
+                lambda: find_delegation('.', method)
+            )
+            self.assertEqual(
+                'the root zone has no parent, so it has no delegation', str(e)
+            )
+            self.assertEqual([], servers.asked)
+            resolve_mock.assert_not_called()
+
     def test_shared(self):
         # the parent's servers serve the zone too and answer for its apex
         found, _, _, _ = self.run_with(
@@ -282,6 +315,278 @@ class TestFindDelegation(LookupTestCase):
             self.assertEqual('Unknown lookup method: nope', str(ctx.exception))
 
 
+class TestActualParent(LookupTestCase):
+    '''
+    Servers for a zone further up that serve the zone or its parent as well.
+    '''
+
+    def assert_agree(self, zone_name, replies, answers):
+        # both methods find, or raise, the same, returns it and what the
+        # authoritative one asked
+        found, servers, _, _ = self.run_with(
+            lambda: find_delegation(zone_name, 'authoritative'), replies
+        )
+        other, _, _, _ = self.run_with(
+            lambda: find_delegation(zone_name), replies, answers
+        )
+        if isinstance(found, NotDelegatedError):
+            self.assertIsInstance(other, NotDelegatedError)
+            self.assertEqual(
+                (str(found), found.parent, found.exists),
+                (str(other), other.parent, other.exists),
+            )
+        else:
+            self.assertEqual(found, other)
+        return found, [asked[1:] for asked in servers.asked]
+
+    def test_child_on_grandparents_servers(self):
+        # tests. and a.dev.tests. are on one server, dev.tests. on another
+        name = 'a.dev.tests.'
+        dev = '10.5.0.1'
+        old = dns.name.from_text('ns1.old.dev.tests.')
+        replies = {
+            **to_tests(name),
+            (TLD, name, 'NS'): {
+                'aa': True,
+                'answer': [rrset(name, 'NS', 'ns.tests.')],
+            },
+            (TLD, 'dev.tests.', 'NS'): dns_referral(
+                'dev.tests.', ['ns.dev.tests.'], {'ns.dev.tests.': [dev]}
+            ),
+            (dev, name, 'NS'): dns_referral(
+                name, [str(old)], {str(old): ['10.5.0.2']}
+            ),
+        }
+        answers = {
+            ('dev.tests.', 'NS'): ['ns.dev.tests.'],
+            ('ns.dev.tests.', 'A'): [dev],
+        }
+        found, asked = self.assert_agree(name, replies, answers)
+        # the delegation, not the zone's own NS records
+        parent = dns.name.from_text('dev.tests.')
+        self.assertEqual(
+            Delegation(parent, [old], {old: ['10.5.0.2']}, False), found
+        )
+        self.assertEqual(
+            [
+                (ROOT, name, 'NS'),
+                (TLD, name, 'NS'),
+                (TLD, 'dev.tests.', 'NS'),
+                (dev, name, 'NS'),
+            ],
+            asked,
+        )
+
+        # the actual parent has no delegation for it
+        for rcode, exists in (
+            (dns.rcode.NOERROR, True),
+            (dns.rcode.NXDOMAIN, False),
+        ):
+            replies[(dev, name, 'NS')] = {'aa': True, 'rcode': rcode}
+            e, _ = self.assert_agree(name, replies, answers)
+            self.assertIsInstance(e, NotDelegatedError)
+            self.assertEqual(parent, e.parent)
+            self.assertEqual(exists, e.exists)
+
+        # the actual parent's servers don't answer, there's no telling
+        del replies[(dev, name, 'NS')]
+        e, _, _, _ = self.run_with(
+            lambda: find_delegation(name, 'authoritative'), replies
+        )
+        self.assertNotIsInstance(e, NotDelegatedError)
+        self.assertEqual(
+            'no usable response from the servers for dev.tests. to '
+            'a.dev.tests. NS',
+            str(e),
+        )
+
+    def test_parent_on_grandparents_servers(self):
+        # tests. and co.tests. are on one server, which refers unit.co.tests.
+        # straight to its own servers
+        name = 'unit.co.tests.'
+        co = dns.name.from_text('co.tests.')
+        ns1 = dns.name.from_text('ns1.unit.co.tests.')
+        other = dns.name.from_text('ns2.tests.')
+        replies = {
+            **to_tests(name),
+            (TLD, name, 'NS'): dns_referral(
+                name,
+                [str(ns1), str(other)],
+                # the second is out of co.tests.'s bailiwick, not used
+                {str(ns1): ['10.5.0.1'], str(other): ['10.5.0.2']},
+            ),
+            (TLD, 'co.tests.', 'NS'): {
+                'aa': True,
+                'answer': [rrset('co.tests.', 'NS', 'ns.tests.')],
+            },
+        }
+        answers = {
+            ('co.tests.', 'NS'): ['ns.tests.'],
+            ('ns.tests.', 'A'): [TLD],
+        }
+        found, asked = self.assert_agree(name, replies, answers)
+        self.assertEqual(
+            Delegation(co, [ns1, other], {ns1: ['10.5.0.1']}, False), found
+        )
+        # the server that answered for co.tests. is asked again, its
+        # nameservers' addresses aren't looked up
+        self.assertEqual(
+            [
+                (ROOT, name, 'NS'),
+                (TLD, name, 'NS'),
+                (TLD, 'co.tests.', 'NS'),
+                (TLD, name, 'NS'),
+            ],
+            asked,
+        )
+
+        # it isn't delegated, in the actual parent
+        replies[(TLD, name, 'NS')] = {'aa': True}
+        e, _ = self.assert_agree(name, replies, answers)
+        self.assertIsInstance(e, NotDelegatedError)
+        self.assertEqual(co, e.parent)
+        self.assertIn('it\'s a name inside co.tests. rather than', str(e))
+
+    def test_not_zones(self):
+        # none of the names in between is a zone: there are no NS records for
+        # it, it doesn't exist as far as the server is concerned, or it's an
+        # alias of something that has some
+        name = 'unit.c.b.a.tests.'
+        replies = {
+            **to_tests(name),
+            (TLD, name, 'NS'): dns_referral(name, ['ns.tests.']),
+            (TLD, 'a.tests.', 'NS'): {'aa': True},
+            (TLD, 'b.a.tests.', 'NS'): {
+                'aa': True,
+                'rcode': dns.rcode.NXDOMAIN,
+            },
+            (TLD, 'c.b.a.tests.', 'NS'): {
+                'aa': True,
+                'answer': [
+                    rrset('c.b.a.tests.', 'CNAME', 'other.tests.'),
+                    rrset('other.tests.', 'NS', 'ns.other.tests.'),
+                ],
+            },
+        }
+        found, asked = self.assert_agree(name, replies, RESOLVE)
+        self.assertEqual(
+            Delegation(TESTS, [dns.name.from_text('ns.tests.')], {}, False),
+            found,
+        )
+        # one query for each, the first answer stands
+        self.assertEqual(
+            [
+                (ROOT, name),
+                (TLD, name),
+                (TLD, 'a.tests.'),
+                (TLD, 'b.a.tests.'),
+                (TLD, 'c.b.a.tests.'),
+            ],
+            [(address, qname) for address, qname, _ in asked],
+        )
+
+    def test_several_zones(self):
+        # a.tests. is on tests.'s server too, b.a.tests. is delegated from it
+        name = 'unit.b.a.tests.'
+        b = '10.5.0.1'
+        replies = {
+            **to_tests(name),
+            (TLD, name, 'NS'): {
+                'aa': True,
+                'answer': [rrset(name, 'NS', 'ns.tests.')],
+            },
+            (TLD, 'a.tests.', 'NS'): {
+                'aa': True,
+                'answer': [rrset('a.tests.', 'NS', 'ns.tests.')],
+            },
+            (TLD, 'b.a.tests.', 'NS'): dns_referral(
+                'b.a.tests.', ['ns.b.a.tests.'], {'ns.b.a.tests.': [b]}
+            ),
+            (b, name, 'NS'): {
+                'aa': True,
+                'answer': [rrset(name, 'NS', 'ns.b.a.tests.')],
+            },
+        }
+        found, _ = self.assert_agree(
+            name,
+            replies,
+            {
+                ('b.a.tests.', 'NS'): ['ns.b.a.tests.'],
+                ('ns.b.a.tests.', 'A'): [b],
+            },
+        )
+        self.assertEqual(dns.name.from_text('b.a.tests.'), found.parent)
+        self.assertTrue(found.shared)
+        self.assertEqual(
+            [dns.name.from_text('ns.b.a.tests.')], found.nameservers
+        )
+
+    def test_unanswered(self):
+        # it can't be told whether the name in between is a zone, nor then
+        # what the parent is
+        name = 'a.dev.tests.'
+        e, _, _, _ = self.run_with(
+            lambda: find_delegation(name, 'authoritative'),
+            {
+                **to_tests(name),
+                (TLD, name, 'NS'): dns_referral(name, ['ns.tests.']),
+            },
+        )
+        self.assertNotIsInstance(e, NotDelegatedError)
+        self.assertEqual(
+            'no usable response from the servers for tests. to dev.tests. NS',
+            str(e),
+        )
+
+    def test_next_server(self):
+        # the server that answered first doesn't answer about the name in
+        # between, the zone's next one does
+        name = 'a.dev.tests.'
+        tld2 = 'fd00::1:2'
+        found, servers, _, _ = self.run_with(
+            lambda: find_delegation(name, 'authoritative'),
+            {
+                (ROOT, name, 'NS'): dns_referral(
+                    'tests.', ['ns.tests.'], {'ns.tests.': [TLD, tld2]}
+                ),
+                (TLD, name, 'NS'): dns_referral(name, ['ns.tests.']),
+                (tld2, 'dev.tests.', 'NS'): {'aa': True},
+            },
+        )
+        self.assertEqual(TESTS, found.parent)
+        self.assertEqual(
+            [TLD, TLD, tld2],
+            [address for _, address, _, _ in servers.asked][1:],
+        )
+
+    def test_query_limit(self):
+        # the queries for the names in between count against core's limit
+        labels = '.'.join('abcdefgh')
+        name = f'{labels}.tests.'
+        replies = {
+            **to_tests(name),
+            (TLD, name, 'NS'): dns_referral(name, ['ns.tests.']),
+        }
+        ancestor = name
+        while ancestor != 'tests.':
+            ancestor = ancestor.split('.', 1)[1]
+            replies[(TLD, ancestor, 'NS')] = {'aa': True}
+        # two for the walk and one for each of the seven names in between
+        with patch('octodns.dnssec.MAX_QUERIES', 9):
+            found, servers, _, _ = self.run_with(
+                lambda: find_delegation(name, 'authoritative'), replies
+            )
+        self.assertEqual(TESTS, found.parent)
+        self.assertEqual(9, len(servers.asked))
+        with patch('octodns.dnssec.MAX_QUERIES', 8):
+            e, _, _, _ = self.run_with(
+                lambda: find_delegation(name, 'authoritative'), replies
+            )
+        self.assertEqual(
+            'gave up after 8 queries to authoritative servers', str(e)
+        )
+
+
 class TestResolverParentServers(LookupTestCase):
     def test_parent_servers(self):
         name = dns.name.from_text('a.b.tests.')
@@ -315,6 +620,29 @@ class TestResolverParentServers(LookupTestCase):
             str(e),
         )
 
+    def test_alias(self):
+        # the resolver follows alias.tests. to other.example., whose
+        # nameservers have nothing to do with leaf.alias.tests.
+        name = 'leaf.alias.tests.'
+        answers = {
+            ('alias.tests.', 'CNAME'): ['other.example.'],
+            ('other.example.', 'NS'): ['ns.other.example.'],
+            ('ns.other.example.', 'A'): ['10.4.0.1'],
+            **RESOLVE,
+        }
+        found, _, _, _ = self.run_with(
+            lambda: _resolver_parent_servers(dns.name.from_text(name)),
+            answers=answers,
+        )
+        self.assertEqual((TESTS, [TLD]), found)
+
+        # the case of the name in the answer doesn't matter
+        found, _, _, _ = self.run_with(
+            lambda: _resolver_parent_servers(dns.name.from_text('Leaf.TESTS.')),
+            answers=answers,
+        )
+        self.assertEqual((TESTS, [TLD]), found)
+
     def test_fails(self):
         # the resolver fails, that isn't the same as not finding NS records
         e, servers, _, _ = self.run_with(
@@ -336,10 +664,10 @@ class TestNameserverAddresses(LookupTestCase):
         for answers, expected in (
             (
                 {
-                    ('ns.tests.', 'A'): ['10.1.0.1', '10.1.0.2'],
+                    ('ns.tests.', 'A'): ['10.1.0.1'],
                     ('ns.tests.', 'AAAA'): ['fd00::1:1'],
                 },
-                ['10.1.0.1', '10.1.0.2', 'fd00::1:1'],
+                ['10.1.0.1', 'fd00::1:1'],
             ),
             # no IPv6
             (

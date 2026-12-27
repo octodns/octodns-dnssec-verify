@@ -104,17 +104,33 @@ def fake_resolve(answers):
     A dns.resolver.resolve side_effect answering from ``answers``, a dict of
     ``(qname, rdtype)`` to a list of RDATA text, or an exception to raise. A
     question without an answer gets NXDOMAIN. The rdtype may be given as text
-    or a dns.rdatatype.
+    or a dns.rdatatype. A ``CNAME`` for the name is followed, as a resolver
+    does.
     '''
 
     def resolve(qname, rdtype):
         qname = str(qname).lower()
         rdtype = dns.rdatatype.to_text(dns.rdatatype.RdataType.make(rdtype))
-        answer = answers.get((qname, rdtype))
+        query = dns.message.make_query(qname, rdtype)
+        response = dns.message.make_response(query, recursion_available=True)
+        owner = qname
+        if (owner, 'CNAME') in answers:
+            (target,) = answers[(owner, 'CNAME')]
+            response.answer.append(rrset(owner, 'CNAME', target))
+            owner = target
+        answer = answers.get((owner, rdtype))
         if answer is None:
             raise dns.resolver.NXDOMAIN(qnames=[dns.name.from_text(qname)])
         if isinstance(answer, BaseException):
             raise answer
-        return list(rrset(qname, rdtype, *answer))
+        response.answer.append(rrset(owner, rdtype, *answer))
+        question = query.question[0]
+        return dns.resolver.Answer(
+            question.name,
+            question.rdtype,
+            question.rdclass,
+            # through the wire format, as a resolver's response comes
+            dns.message.from_wire(response.to_wire()),
+        )
 
     return resolve

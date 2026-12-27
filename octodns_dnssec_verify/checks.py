@@ -31,6 +31,7 @@ from .validate import (
     Key,
     ServerFacts,
     Signature,
+    _matches,
     signed_by,
 )
 
@@ -82,6 +83,7 @@ SOME_CURRENT = 'some-current'
 SOME_DONT_WORK = 'some-dont-work'
 SOME_FAILED = 'some-failed'
 SOME_SIGNED = 'some-signed'
+SOME_UNDECIDED = 'some-undecided'
 SOME_UNCHECKED = 'some-unchecked'
 SUITABLE = 'suitable'
 UNSUITABLE = 'unsuitable'
@@ -90,16 +92,29 @@ ZONE_SIGNED = 'zone-signed'
 
 # Why something's in a finding's details, next to the reasons, problems and
 # results in validate and the statuses in observe.
-#: A DS record leads to a key that signs the DNSKEY records on some server.
+#: A DS record leads to a key that signs the DNSKEY records, on some server and
+#: on every one where no other DS record does.
 WORKS = 'works'
+#: The same, but the key doesn't have the SEP flag. The DS record is likely for
+#: a zone signing key.
+NO_SEP = 'no-sep'
+#: A DS record works on some server and isn't known to on another where no other
+#: DS record is either.
+WORKS_ON_SOME = 'works-on-some'
 #: A DS record has the key tag and algorithm of a served key, but its digest
 #: is of something else.
 DIGEST_MISMATCH = 'digest-mismatch'
+#: A DS record has the digest of a served key, but not its key tag or algorithm.
+KEY_MISMATCH = 'key-mismatch'
 #: A DS record only matches served keys that validators don't use.
 KEY_UNUSABLE = 'key-unusable'
-#: A DS record matches a served key without a valid and current signature over
-#: the DNSKEY records on any server.
+#: A DS record matches a served key and there's no signature by it over the
+#: DNSKEY records.
 KEY_DOESNT_SIGN = 'key-doesnt-sign'
+#: There's a current one, it doesn't check out.
+SIGNATURE_INVALID = 'signature-invalid'
+#: There's only one that isn't in its validity period.
+SIGNATURE_NOT_CURRENT = 'signature-not-current'
 #: A DS record's digest is SHA-1, they mustn't be made any more (RFC 8624).
 SHA1_DIGEST = 'sha1-digest'
 #: A nameserver may have addresses that weren't asked, for a failed lookup, the
@@ -123,18 +138,24 @@ NOT_YET_VALID = 'not-yet-valid'
 PERIOD_TOO_LONG = 'period-too-long'
 
 
-@dataclass(frozen=True)
-class DsDetail:
-    '''
-    One of the parent's DS records.
-    '''
+# What a DS record can be on a server, best first
+_DS_REASONS = (
+    WORKS,
+    NO_SEP,
+    NOT_CHECKED,
+    UNVERIFIABLE,
+    SIGNATURE_NOT_CURRENT,
+    SIGNATURE_INVALID,
+    KEY_DOESNT_SIGN,
+    KEY_UNUSABLE,
+    DIGEST_MISMATCH,
+    KEY_MISMATCH,
+    NO_MATCHING_KEY,
+)
+# The reasons that leave open whether a DS record works
+_UNDECIDED = {NOT_CHECKED, UNVERIFIABLE, UNKNOWN_DIGEST_TYPE}
 
-    ds: DsFacts
-    reason: str
-    #: The served keys that the reason is about and where they're served: for
-    #: :data:`WORKS` those that sign, for :data:`DIGEST_MISMATCH` those with
-    #: its key tag, for others those that it matches.
-    matches: tuple[DsMatch, ...] = ()
+_SEP_FLAG = 1
 
 
 @dataclass(frozen=True)
@@ -145,6 +166,24 @@ class ServerDetail:
 
     server: ServerFacts
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class DsDetail:
+    '''
+    One of the parent's DS records.
+    '''
+
+    ds: DsFacts
+    reason: str
+    #: The served keys that the reason is about and where they're served: when
+    #: it works those that sign, for :data:`DIGEST_MISMATCH` those with its key
+    #: tag, for :data:`KEY_MISMATCH` those with its digest, for others those
+    #: that it matches.
+    matches: tuple[DsMatch, ...] = ()
+    #: In ``parent-ds-keys``, the servers that neither this DS record nor
+    #: another one is known to work on, and what this one is there.
+    failing: tuple[ServerDetail, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -285,70 +324,152 @@ def check_parent_ds_digest(facts):
     return Finding('parent-ds-digest', PASSED, SUITABLE)
 
 
-def _ds_detail(facts, ds):
+def _ds_on(name, ds, server):
+    # what a DS record that validators use is on a server, and the server's
+    # keys that's about
+    matched = [m.key for m in ds.matches if m.server is server.observation]
+    usable = [key for key in matched if key.problem is None]
+    if usable:
+        result = signed_by(server.dnskey_signatures, usable)
+        if result == VALID:
+            signing = [
+                key
+                for key in usable
+                if signed_by(server.dnskey_signatures, [key]) == VALID
+            ]
+            has_sep = any(key.flags & _SEP_FLAG for key in signing)
+            return WORKS if has_sep else NO_SEP, signing
+        if result != INVALID:
+            return result, usable
+        by_key = [
+            s
+            for s in server.dnskey_signatures
+            if (s.key_tag, s.algorithm)
+            == (ds.rdata.key_tag, ds.rdata.algorithm)
+        ]
+        if not by_key:
+            return KEY_DOESNT_SIGN, usable
+        if any(s.current for s in by_key):
+            return SIGNATURE_INVALID, usable
+        return SIGNATURE_NOT_CURRENT, usable
+    if matched:
+        return KEY_UNUSABLE, matched
+    rdata = ds.rdata
+    keys = [
+        key
+        for key in server.keys
+        if (key.key_tag, key.algorithm) == (rdata.key_tag, rdata.algorithm)
+    ]
+    if keys:
+        return DIGEST_MISMATCH, keys
+    keys = [
+        key
+        for key in server.keys
+        if _matches(
+            name,
+            rdata.replace(key_tag=key.key_tag, algorithm=key.algorithm),
+            key,
+        )
+    ]
+    if keys:
+        return KEY_MISMATCH, keys
+    return NO_MATCHING_KEY, []
+
+
+def _ds_detail(ds, found, unserved):
+    # found has what it is on each server, unserved the servers that no DS
+    # record is known to work on
     if ds.problem is not None:
         return DsDetail(ds, ds.problem, ds.matches)
-    if not ds.matches:
-        same_tag = tuple(
-            DsMatch(server.observation, key)
-            for server in facts.servers
-            for key in server.keys
-            if (key.key_tag, key.algorithm)
-            == (ds.rdata.key_tag, ds.rdata.algorithm)
+    by_reason = {}
+    for server, reason, keys in found:
+        by_reason.setdefault(reason, []).extend(
+            DsMatch(server.observation, key) for key in keys
         )
-        if same_tag:
-            return DsDetail(ds, DIGEST_MISMATCH, same_tag)
-        return DsDetail(ds, NO_MATCHING_KEY)
-    # result to the matches that have it
-    results = {}
-    for server in facts.servers:
-        for match in ds.matches:
-            if match.server is server.observation and match.key.problem is None:
-                result = signed_by(server.dnskey_signatures, [match.key])
-                results.setdefault(result, []).append(match)
-    for result, reason in (
-        (VALID, WORKS),
-        (NOT_CHECKED, NOT_CHECKED),
-        (UNVERIFIABLE, UNVERIFIABLE),
-        (INVALID, KEY_DOESNT_SIGN),
-    ):
-        if result in results:
-            return DsDetail(ds, reason, tuple(results[result]))
-    return DsDetail(ds, KEY_UNUSABLE, ds.matches)
+    failing = tuple(
+        ServerDetail(server, reason)
+        for server, reason, _ in found
+        if server in unserved
+    )
+    works = by_reason.get(WORKS, []) + by_reason.get(NO_SEP, [])
+    if works and failing:
+        return DsDetail(ds, WORKS_ON_SOME, tuple(works), failing)
+    reason = next((r for r in _DS_REASONS if r in by_reason), NO_MATCHING_KEY)
+    return DsDetail(ds, reason, tuple(by_reason.get(reason, ())), failing)
 
 
 def check_parent_ds_keys(facts):
     '''
     ``parent-ds-keys``, what each of the parent's DS records leads to among
-    the keys that are served: :data:`ALL_WORK`, :data:`SOME_DONT_WORK`,
-    :data:`NONE_WORK`, :data:`NONE_USABLE` when validators use none of them,
-    or :data:`CANT_TELL` when none is known to work and some may, or no server
-    answered with its keys. The details have each DS and the reason, its
-    problem when validators don't use it, else :data:`WORKS`,
-    :data:`DIGEST_MISMATCH`,
-    :data:`~octodns_dnssec_verify.validate.NO_MATCHING_KEY`,
-    :data:`KEY_UNUSABLE`, :data:`KEY_DOESNT_SIGN`, or
-    :data:`~octodns_dnssec_verify.validate.UNVERIFIABLE` or
-    :data:`~octodns_dnssec_verify.validate.NOT_CHECKED` when it can't be told
-    whether the key signs.
+    the keys that are served:
+
+    - :data:`ALL_WORK`
+    - :data:`SOME_UNDECIDED`, some do and it isn't known whether the others do,
+      or whether they do everywhere
+    - :data:`NO_SEP`, none is known not to, some do for a key without the SEP
+      flag
+    - :data:`SOME_DONT_WORK`, a problem when that leaves a server without any
+      that does
+    - :data:`NONE_WORK`
+    - :data:`NONE_USABLE` when validators use none of them
+    - :data:`CANT_TELL` when none is known to work and some may, or no server
+      answered with its keys
+
+    The details have each DS and the reason, its problem when validators don't
+    use it, else the best of what it is on each server that serves keys:
+    :data:`WORKS`, :data:`NO_SEP`,
+    :data:`~octodns_dnssec_verify.validate.NOT_CHECKED` or
+    :data:`~octodns_dnssec_verify.validate.UNVERIFIABLE` when it can't be told
+    whether the key signs, :data:`SIGNATURE_NOT_CURRENT`,
+    :data:`SIGNATURE_INVALID`, :data:`KEY_DOESNT_SIGN`, :data:`KEY_UNUSABLE`,
+    :data:`DIGEST_MISMATCH`, :data:`KEY_MISMATCH` or
+    :data:`~octodns_dnssec_verify.validate.NO_MATCHING_KEY`. It's
+    :data:`WORKS_ON_SOME` when it works on some and there are others in
+    :attr:`DsDetail.failing`, which has what it is on each of those.
     '''
     if not facts.ds or not facts.servers:
         return None
     # without that there's no telling what they match
     if not any(s.observation.dnskey is not None for s in _checked(facts)):
         return Finding('parent-ds-keys', SKIPPED, CANT_TELL)
-    details = tuple(_ds_detail(facts, ds) for ds in facts.ds)
+    name = dns.name.from_text(facts.observation.zone_name)
+    usable = _usable(facts)
+    servers = [server for server in facts.servers if server.keys]
+    # by DS, then by server
+    found = [
+        [(server, *_ds_on(name, ds, server)) for server in servers]
+        for ds in usable
+    ]
+    unserved = []
+    fails = False
+    for server, *per_ds in zip(servers, *found):
+        reasons = {reason for _, reason, _ in per_ds}
+        if not reasons & {WORKS, NO_SEP}:
+            unserved.append(server)
+            # validators fail it, unless it didn't answer enough to tell
+            fails |= server.signed is not None and not reasons & _UNDECIDED
+    by_ds = iter(found)
+    details = tuple(
+        _ds_detail(ds, next(by_ds) if ds.problem is None else (), unserved)
+        for ds in facts.ds
+    )
     reasons = {detail.reason for detail in details}
-    if reasons == {WORKS}:
-        status, code = PASSED, ALL_WORK
-    elif WORKS in reasons:
-        status, code = WARNING, SOME_DONT_WORK
-    elif not _usable(facts):
-        status, code = WARNING, NONE_USABLE
-    elif reasons & {UNVERIFIABLE, NOT_CHECKED}:
-        status, code = SKIPPED, CANT_TELL
+    failing = {f.reason for detail in details for f in detail.failing}
+    if not reasons & {WORKS, NO_SEP, WORKS_ON_SOME}:
+        if facts.any_digest == INSECURE:
+            status, code = WARNING, NONE_USABLE
+        elif not usable or reasons & _UNDECIDED:
+            status, code = SKIPPED, CANT_TELL
+        else:
+            status, code = PROBLEM, NONE_WORK
+    elif (reasons - {WORKS, NO_SEP, WORKS_ON_SOME} | failing) - _UNDECIDED:
+        status, code = PROBLEM if fails else WARNING, SOME_DONT_WORK
+    elif NO_SEP in reasons:
+        status, code = WARNING, NO_SEP
+    elif reasons != {WORKS}:
+        status, code = SKIPPED, SOME_UNDECIDED
     else:
-        status, code = PROBLEM, NONE_WORK
+        status, code = PASSED, ALL_WORK
     return Finding('parent-ds-keys', status, code, details)
 
 
@@ -373,11 +494,12 @@ def check_delegation(facts):
     if observation.shared:
         return Finding('delegation', INFO, SHARED)
     apex = [
-        (server, {rdata.target for rdata in server.ns.rrset})
+        # an answer that there are none is one that lists none
+        (server, {rdata.target for rdata in server.ns.rrset or ()})
         for server in observation.servers
-        if server.ns is not None and server.ns.rrset
+        if server.ns is not None
     ]
-    if not apex:
+    if not any(names for _, names in apex):
         return Finding('delegation', SKIPPED, NO_APEX_NS)
     parent = set(observation.delegation.nameservers)
     details = []
@@ -402,7 +524,7 @@ def check_nameservers_answer(facts):
     ``nameservers-answer``, whether every nameserver answered for the zone at
     every address: :data:`ALL_ANSWERED`, :data:`NONE_ANSWERED`,
     :data:`SOME_FAILED`, :data:`SOME_UNCHECKED` when none failed but a
-    nameserver wasn't checked at any address,
+    nameserver wasn't fully checked at any address,
     :data:`ADDRESSES_UNCHECKED` when each one was at another address, or
     :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
     their status, and the nameservers that may have others,
@@ -421,13 +543,16 @@ def check_nameservers_answer(facts):
         NameserverDetail(name, NAMESERVER_ERROR)
         for name in observation.nameserver_errors
     )
-    answered = {
-        server.observation.name
-        for server in facts.servers
-        if server.observation.status == OK or server.signed is not None
-    }
+    # whether any answered anything, and the ones that answered everything at
+    # some address
+    replied = any(
+        answer is not None
+        for server in observation.servers
+        for answer in (server.soa, server.dnskey, server.ns)
+    )
+    answered = {s.name for s in observation.servers if s.status == OK}
     reasons = {detail.reason for detail in details}
-    if not answered:
+    if not replied:
         status, code = SKIPPED, NONE_ANSWERED
     elif reasons & {NO_ANSWER, LAME, NAMESERVER_ERROR}:
         status, code = WARNING, SOME_FAILED
@@ -645,8 +770,10 @@ def check_signature_validity(facts):
     ``signature-validity``, whether the signatures that count and check out
     are in their validity period: :data:`CURRENT`, :data:`SOME_CURRENT` when
     some server's records have no signature to judge, see the signature
-    checks, :data:`CANT_TELL` when none have, :data:`NOT_CURRENT` when some
-    records only have ones that aren't, :data:`EXPIRES_SOON`, or
+    checks, :data:`CANT_TELL` when none have or some records only have ones
+    that aren't next to a current one that can't be checked,
+    :data:`NOT_CURRENT` when they only have ones that aren't,
+    :data:`EXPIRES_SOON`, or
     :data:`LEFTOVER` when there are others that aren't next to one that is.
 
     The details have, for each server's DNSKEY and SOA records, the signature
@@ -676,8 +803,9 @@ def check_signature_validity(facts):
             outside = [s for s in signatures if not s.current]
             if outside:
                 codes.add(LEFTOVER)
-        elif valid and current == INVALID:
-            codes.add(NOT_CURRENT)
+        elif valid:
+            # a current one that can't be checked may make up for them
+            codes.add(NOT_CURRENT if current == INVALID else UNKNOWN)
             outside = valid
         else:
             codes.add(CANT_TELL)
@@ -688,6 +816,8 @@ def check_signature_validity(facts):
         ]
     if NOT_CURRENT in codes:
         status, code = _severity(facts), NOT_CURRENT
+    elif UNKNOWN in codes:
+        status, code = SKIPPED, CANT_TELL
     elif EXPIRES_SOON in codes:
         status, code = WARNING, EXPIRES_SOON
     elif LEFTOVER in codes:

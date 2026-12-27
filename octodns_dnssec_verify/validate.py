@@ -409,6 +409,46 @@ def _signatures(answer, keys, now):
     return tuple(ret)
 
 
+def soa_signatures(server, keys, now):
+    '''
+    Check the signatures over a server's SOA record with other keys than the
+    ones it serves, the way that :func:`validate` does with those and within
+    the same limits. Resolvers keep a zone's DNSKEY records and use them for
+    whatever its other servers answer.
+
+    :param server: The server.
+    :type server: ServerFacts
+    :param keys: The keys, e.g. the ones that another server serves.
+    :type keys: collection of Key
+    :param now: The time to judge the signatures at, seconds since the epoch.
+    :type now: int or float
+
+    :return: What :attr:`ServerFacts.soa_signatures` would be with them.
+    :rtype: tuple[Signature, ...]
+    '''
+    return _signatures(server.observation.soa, keys, now)
+
+
+def with_ds_for(facts, key):
+    '''
+    A zone as it would be with a DS record for a key as its only one, with the
+    signatures as they've been checked before.
+
+    :param facts: The zone.
+    :type facts: ZoneFacts
+    :param key: The key.
+    :type key: Key
+
+    :return: The facts with that DS record, a SHA-256 one. How validators see
+             the zone with it isn't worked out, the outcomes are still those
+             without it.
+    :rtype: ZoneFacts
+    '''
+    name = dns.name.from_text(facts.observation.zone_name)
+    text = dns.dnssec.make_ds(name, key.rdata, 'SHA256').to_text()
+    return replace(facts, ds=_ds(name, [text], facts.servers))
+
+
 def _signed(server):
     # one without signatures is enough to tell that it's unsigned, even when
     # the other query wasn't answered

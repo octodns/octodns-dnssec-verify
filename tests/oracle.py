@@ -100,11 +100,14 @@ def _signed(answer, keys, now, cache):
     return False
 
 
-def look(zone_name, server, parent_ds, policy, now, cache):
+def look(zone_name, server, parent_ds, policy, now, cache, keys_from=None):
     '''
     How a resolver with the given policy sees a server that answers as in a
     ServerObservation, with the parent having the given DS records, RDATA text.
     ``cache`` is a dict to keep results of checking signatures in.
+
+    ``keys_from`` is another server that the resolver already has the DNSKEY
+    records from, it doesn't ask for them again then and goes by those.
     '''
     only_strongest, accepts_sha1 = policy
     algorithms = _MODERN | ({5, 7} if accepts_sha1 else set())
@@ -122,7 +125,7 @@ def look(zone_name, server, parent_ds, policy, now, cache):
     ]
     if not usable:
         return INSECURE
-    soa, dnskey = server.soa, server.dnskey
+    soa, dnskey = server.soa, (keys_from or server).dnskey
     if not (soa.rrset and soa.rrsig and dnskey.rrset and dnskey.rrsig):
         return BOGUS
     keys = [

@@ -18,8 +18,10 @@ from helpers import (
     KSK_TEXT,
     SOA_RRSIG_ZSK,
     ds_for,
+    lookalike_keys,
     make_dnskey,
     make_key,
+    sign,
 )
 
 if find_spec('octodns.dnssec') is None:
@@ -86,10 +88,12 @@ from octodns_dnssec_verify.verdict import (
     FAILS_ON_ALL,
     FAILS_ON_SOME,
     INCOMPLETE,
+    KEYS_NOT_SHARED,
     NO_CANDIDATES,
     NOT_DELEGATED,
     PENDING,
     SECURE,
+    SHARED_DELEGATION,
     STRONGEST_FAILS,
     UNDELEGATED,
     UNUSABLE_DS,
@@ -187,6 +191,66 @@ class TestVerdict(TestCase):
             (STRONGEST_FAILS, INCOMPLETE, UNUSABLE_DS),
             {*ds_checks, 'nameservers-answer'},
             found,
+        )
+
+    def test_keys_not_shared(self):
+        ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        ds = ds_for(ZONE, ksk)
+        first = signed_server((ksk, z1), (ksk,), (z1,))
+        second = signed_server((ksk, z2), (ksk,), (z2,), name=NS2)
+        checks = {'dnskey-consistent'}
+        found = look_up(first, second, parent_ds=(ds,))
+        self.assert_verdict(
+            SECURE, (KEYS_NOT_SHARED,), {'chain', *checks}, found
+        )
+        found = look_up(first, second, parent_ds=())
+        self.assert_verdict(
+            PENDING, (KEYS_NOT_SHARED,), {'parent-ds', *checks}, found
+        )
+        # it's no matter when they differ in keys that aren't used, or when
+        # each has the other's
+        spare = signed_server((ksk, z1, z2), (ksk,), (z1,), name=NS2)
+        other = signed_server((ksk, z1, z2), (ksk,), (z2,), name=NS2)
+        for servers in ((first, spare), (spare, other)):
+            found = look_up(*servers, parent_ds=(ds,))
+            self.assert_verdict(SECURE, (), {'chain'}, found)
+            found = look_up(*servers, parent_ds=())
+            self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+
+    def test_keys_not_shared_same_tag(self):
+        # what the other one serves in place of the key has its key tag and
+        # algorithm, it isn't that key
+        ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        ds = ds_for(ZONE, ksk)
+        lookalikes = [(None, key) for key in lookalike_keys(z1, 4)]
+        first = signed_server((ksk, z1), (ksk,), (z1,))
+        for keys, reasons in (
+            ((z2, lookalikes[0]), (KEYS_NOT_SHARED,)),
+            # next to it, that's no matter
+            ((z1, z2, lookalikes[0]), ()),
+            # unless there are so many that resolvers may not try them all
+            ((z1, z2, *lookalikes[:2]), (KEYS_NOT_SHARED,)),
+        ):
+            second = signed_server((ksk, *keys), (ksk,), (z2,), name=NS2)
+            # its own is fine with either's keys
+            first_ = replace(
+                first, dnskey=signed_server((ksk, z1, z2), (ksk,), ()).dnskey
+            )
+            found = look_up(first_, second, parent_ds=(ds,))
+            self.assertEqual(
+                (SECURE, reasons), (found.verdict.status, found.verdict.reasons)
+            )
+
+    def test_shared_delegation(self):
+        # what the parent has for the zone wasn't seen
+        shared = {'delegation': Delegation(PARENT, [NS1], {}, True)}
+        found = look_up(server(), **shared)
+        self.assert_verdict(
+            SECURE, (SHARED_DELEGATION,), {'chain', 'delegation'}, found
+        )
+        found = look_up(server(), parent_ds=(), **shared)
+        self.assert_verdict(
+            PENDING, (SHARED_DELEGATION,), {'parent-ds', 'delegation'}, found
         )
 
     def test_incomplete(self):
@@ -350,6 +414,21 @@ class TestVerdict(TestCase):
             self.assertLessEqual(
                 {'parent-ds', *reasons} - {INCOMPLETE, CHECK_LIMIT}, checks
             )
+        # no DS record works for both the DNSKEY and the SOA records
+        k13, z13, z8 = make_key(), make_key(flags=256), make_key(8, flags=256)
+        checks = {'parent-ds', 'dnskey-signature', 'soa-signature'}
+        observed = signed_server((k13, z8), (k13,), (z8,))
+        found = look_up(observed, parent_ds=())
+        self.assert_verdict(PENDING, (ALGORITHM_NOT_SIGNED,), checks, found)
+        # nor with the keys of another server
+        other = signed_server((k13, z13, z8), (k13,), (z13, z8), name=NS2)
+        found = look_up(other, parent_ds=())
+        self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+        z = make_key(flags=256)
+        found = look_up(
+            signed_server((k13, z, z8), (k13,), (z, z8)), other, parent_ds=()
+        )
+        self.assert_verdict(PENDING, (ALGORITHM_NOT_SIGNED,), checks, found)
         # it's only signed with an algorithm that a DS isn't to be made for
         ksk, zsk = make_key(5), make_key(5, flags=256)
         found = look_up(signed_server((ksk, zsk), (ksk,), (zsk,)), parent_ds=())
@@ -475,6 +554,110 @@ class TestFirstDs(TestCase):
             (SECURE, ()), (found.verdict.status, found.verdict.reasons)
         )
 
+    def test_keys_not_shared(self):
+        ksk, z1, z2 = make_key(), make_key(flags=256), make_key(flags=256)
+        z8 = make_key(8, flags=256)
+        ds = ds_for(ZONE, ksk)
+
+        def blockers(first, second, candidates=(ds,)):
+            found = look_up(first, second, parent_ds=(), candidates=candidates)
+            return [
+                (
+                    b.reason,
+                    b.ds and b.ds.rdata.to_text(),
+                    b.server.observation.name,
+                    b.keys_from and b.keys_from.observation.name,
+                )
+                for b in found.first_ds.blockers
+            ]
+
+        first = signed_server((ksk, z1), (ksk,), (z1,))
+        second = signed_server((ksk, z2), (ksk,), (z2,), name=NS2)
+        self.assertEqual(
+            [
+                (KEYS_NOT_SHARED, None, NS1, NS2),
+                (KEYS_NOT_SHARED, None, NS2, NS1),
+            ],
+            blockers(first, second),
+        )
+        # whatever the candidates are
+        self.assertIn(
+            (KEYS_NOT_SHARED, None, NS1, NS2),
+            blockers(first, second, (WRONG_SHA256,)),
+        )
+        spare = signed_server((ksk, z1, z2), (ksk,), (z1,), name=NS2)
+        self.assertEqual([], blockers(first, spare))
+
+        # they share one for another algorithm than the DS record's
+        first = signed_server((ksk, z1, z8), (ksk,), (z1, z8))
+        second = signed_server((ksk, z2, z8), (ksk,), (z2, z8), name=NS2)
+        self.assertEqual(
+            [(KEYS_NOT_SHARED, ds, NS1, NS2), (KEYS_NOT_SHARED, ds, NS2, NS1)],
+            blockers(first, second),
+        )
+        # its own keys don't do either, that's told once
+        first = signed_server((ksk, z8), (ksk,), (z8,))
+        self.assertEqual(
+            [
+                (ALGORITHM_NOT_SIGNED, ds, NS1, None),
+                (KEYS_NOT_SHARED, ds, NS2, NS1),
+            ],
+            blockers(first, second),
+        )
+
+        # the signature by the key that both have expires soon, the other one
+        # that makes up for it is by a key that only one has
+        first = signed_server((ksk, z1, z2), (ksk,), (z1,))
+        with patch('observations.EXPIRATION', NOW + DAY):
+            soon = signed_server((ksk, z1, z2), (ksk,), (z2,))
+        first = replace(
+            first,
+            soa=Answer(first.soa.rrset, first.soa.rrsig.union(soon.soa.rrsig)),
+        )
+        second = signed_server((ksk, z2), (ksk,), (z2,), name=NS2)
+        self.assertEqual(
+            [(EXPIRES_SOON, ds, NS1, NS2)], blockers(first, second)
+        )
+
+    def test_shared_delegation(self):
+        self.assertEqual(
+            [(SHARED_DELEGATION, None, None)],
+            self.blockers(
+                server(), delegation=Delegation(PARENT, [NS1], {}, True)
+            ),
+        )
+
+    def test_overlapping_periods(self):
+        # the one that expires last does so soon, a shorter one doesn't, and
+        # the verdict goes by that as well
+        ksk, zsk = make_key(), make_key(flags=256)
+        observed = signed_server((ksk, zsk), (ksk,), (zsk,))
+        rrset_ = observed.soa.rrset
+        rrsigs = [
+            sign(rrset_, zsk, NOW - 10 * DAY, NOW + 2 * DAY),
+            sign(rrset_, zsk, NOW - DAY, NOW + DAY),
+        ]
+        observed = replace(observed, soa=server(soa_rrsigs=rrsigs).soa)
+        found = look_up(observed, parent_ds=(), candidates=(ds_for(ZONE, ksk),))
+        self.assertTrue(found.first_ds.go)
+        self.assertEqual(
+            (PENDING, ()), (found.verdict.status, found.verdict.reasons)
+        )
+
+    def test_limit(self):
+        # it's in the way whatever else is
+        observed = server(dnskey_rrsigs=too_many(DNSKEY_RRSIG_KSK, 'YARvGZ1d'))
+        limit = (CHECK_LIMIT, None, 0)
+        for candidates, others in (
+            ((KSK_DS,), []),
+            ((KSK_DS, KSK_SHA1), [(SHA1_DIGEST, 1, None)]),
+            ((KSK_DS, WRONG_SHA256), [(NO_MATCHING_KEY, 1, 0)]),
+            ((), [(NO_CANDIDATES, None, None)]),
+        ):
+            self.assertEqual(
+                [*others, limit], self.blockers(observed, candidates=candidates)
+            )
+
     def test_expires_soon(self):
         # when all that make up for each other do
         ksk, zsk = make_key(), make_key(flags=256)
@@ -558,6 +741,7 @@ class TestAgainstOracle(TestCase):
         cls.a, cls.b, cls.z = key(50387), key(50388), key(50389, 256)
         private, rdata = key(50390)
         cls.long = private, rdata.replace(key=rdata.key + b'\0')
+        cls.z2 = key(50391, 256)
         cls.k5, cls.z5 = make_key(5), make_key(5, flags=256)
 
     def servers(self):
@@ -566,6 +750,7 @@ class TestAgainstOracle(TestCase):
         and others that only it would have led to.
         '''
         a, b, z, k5, z5 = self.a, self.b, self.z, self.k5, self.z5
+        z2 = self.z2
         ret = {
             name: signed_server(*layout)
             for name, layout in {
@@ -578,6 +763,10 @@ class TestAgainstOracle(TestCase):
                 'both': ((a, z, k5, z5), (a, k5), (z, z5)),
                 '5': ((k5, z5), (k5,), (z5,)),
                 'long': ((self.long, a, z), (self.long,), (z,)),
+                # the same KSK as others and its own ZSK, and one that also
+                # serves that one without using it
+                'split': ((a, z2), (a,), (z2,)),
+                'spare': ((a, z, z2), (a,), (z,)),
             }.items()
         }
         with patch('observations.EXPIRATION', NOW + DAY):
@@ -651,32 +840,59 @@ class TestAgainstOracle(TestCase):
 
         seen = {}
 
-        def sees(server_, parent_ds):
+        def sees(server_, parent_ds, keys_from=None):
             # how each kind of resolver sees a server
-            case = id(server_), parent_ds
+            case = id(server_), parent_ds, id(keys_from)
             if case not in seen:
                 seen[case] = [
-                    look(ZONE, server_, parent_ds, policy, NOW, cache)
+                    look(
+                        ZONE, server_, parent_ds, policy, NOW, cache, keys_from
+                    )
                     for policy in POLICIES
                 ]
             return seen[case]
 
-        def all_secure(servers, parent_ds):
+        def each_secure(servers, parent_ds):
             return {
                 result for s in servers for result in sees(s, parent_ds)
+            } == {ORACLE_SECURE}
+
+        def all_secure(servers, parent_ds):
+            # with the keys of any of them as well
+            return each_secure(servers, parent_ds) and {
+                result
+                for s, keys_from in product(servers, repeat=2)
+                for result in sees(s, parent_ds, keys_from)
             } == {ORACLE_SECURE}
 
         servers = self.servers()
         ds_sets = self.ds_sets()
         any_digest = POLICIES.index((False, False))
         counts = dict.fromkeys(
-            (SECURE, 'plain', BROKEN, UNVERIFIED, PENDING, INSECURE, 'go'), 0
+            (
+                SECURE,
+                'plain',
+                BROKEN,
+                UNVERIFIED,
+                PENDING,
+                INSECURE,
+                'go',
+                KEYS_NOT_SHARED,
+                SHARED_DELEGATION,
+            ),
+            0,
         )
-        for names, (can_check_b, missing), parent_ds in product(
+        for names, (can_check_b, missing, shared), parent_ds in product(
             combinations_with_replacement(servers, 2),
-            # everything's fine, signatures by b can't be checked here, and
-            # there's a nameserver without known addresses
-            ((True, False), (False, False), (True, True)),
+            # everything's fine, signatures by b can't be checked here,
+            # there's a nameserver without known addresses, and there's one
+            # that only the parent has, which wasn't seen
+            (
+                (True, False, False),
+                (False, False, False),
+                (True, True, False),
+                (True, False, True),
+            ),
             ((), *ds_sets),
         ):
             observed, real = zip(*(servers[name] for name in names))
@@ -686,10 +902,14 @@ class TestAgainstOracle(TestCase):
             if missing:
                 kwargs['nameserver_errors'] = {NS3: 'it has no addresses'}
                 real.append(servers['5'][0])
+            if shared:
+                kwargs['delegation'] = Delegation(PARENT, [NS1], {}, True)
+                real.append(servers['unsigned'][0])
             # nothing keeps this from being told exactly
             exact = (
                 can_check_b
                 and not missing
+                and not shared
                 and all(s.ns is not None for s in observed)
                 and 'many' not in names
             )
@@ -703,9 +923,13 @@ class TestAgainstOracle(TestCase):
                         for ds in ds_sets
                     ]
                 )
-            case = names, can_check_b, missing, parent_ds
+            case = names, can_check_b, missing, shared, parent_ds
             verdict = found.verdict
             counts[verdict.status] += 1
+            for reason in {KEYS_NOT_SHARED, SHARED_DELEGATION} & {
+                *verdict.reasons
+            }:
+                counts[reason] += 1
 
             # a secure one without reasons is for every resolver everywhere
             secure = parent_ds and all_secure(real, parent_ds)
@@ -717,6 +941,19 @@ class TestAgainstOracle(TestCase):
                     (SECURE, (UNUSABLE_DS,)),
                     (verdict.status, verdict.reasons),
                     case,
+                )
+
+            # what sets it apart when it's only with each other's keys that they
+            # fail
+            if (
+                exact
+                and parent_ds
+                and GOST_DS not in parent_ds
+                and each_secure(observed, parent_ds)
+            ):
+                self.assertEqual(SECURE, verdict.status, case)
+                self.assertEqual(
+                    not secure, KEYS_NOT_SHARED in verdict.reasons, case
                 )
 
             # a broken one fails somewhere for those that go by the RFCs

@@ -149,6 +149,8 @@ def _when(timestamp):
 
 
 def _number(number, names):
+    # some versions of dnspython have an enum for it, with other text
+    number = int(number)
     return f'{number} ({names[number]})' if number in names else str(number)
 
 

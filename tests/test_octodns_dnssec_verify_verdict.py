@@ -813,14 +813,7 @@ class TestAgainstOracle(TestCase):
             dnskey=replace(ret['a'].dnskey, rrsig=ret['ab-by-a'].dnskey.rrsig),
         )
         rrset_ = ret['a'].dnskey.rrset
-        rrsig = dns.dnssec.sign(
-            rrset_,
-            a[0],
-            PARENT,
-            a[1],
-            inception=INCEPTION,
-            expiration=EXPIRATION,
-        ).to_text()
+        rrsig = sign(rrset_, a, INCEPTION, EXPIRATION, PARENT)
         ret['signer'] = replace(
             ret['a'],
             dnskey=replace(server(dnskey_rrsigs=(rrsig,)).dnskey, rrset=rrset_),

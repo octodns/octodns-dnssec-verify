@@ -321,15 +321,16 @@ def ds_for(zone_name, key, digest_type=2):
     ).to_text()
 
 
-def sign(rrset_, key, inception, expiration):
+def sign(rrset_, key, inception, expiration, signer=None):
     '''
-    The text of the signature of an rrset by a key from :func:`make_key`.
+    The text of the signature of an rrset by a key from :func:`make_key`, with
+    the rrset's name as the signer's unless there's another one.
     '''
     with _without_dsa_warnings():
         return dns.dnssec.sign(
             rrset_,
             key[0],
-            rrset_.name,
+            signer or rrset_.name,
             key[1],
             inception=inception,
             expiration=expiration,

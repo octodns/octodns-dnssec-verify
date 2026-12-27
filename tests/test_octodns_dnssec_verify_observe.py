@@ -2,6 +2,7 @@
 #
 #
 
+import errno
 from dataclasses import FrozenInstanceError
 from importlib.util import find_spec
 from unittest import SkipTest, TestCase
@@ -118,6 +119,10 @@ TWO_GLUED = {
     **addresses(NS2, ADDR2),
 }
 
+# what's said when this host has no route to an address, the number depends on
+# the platform
+NO_ROUTE = f'[Errno {errno.ENETUNREACH}] no route'
+
 
 class Clock(object):
     '''
@@ -198,7 +203,7 @@ class TestObserve(ObserveTestCase):
             # its UDP response is truncated, it answers over TCP
             **signed_server(ADDR2, ns=(NS1, ELSEWHERE), tc=True),
             # the IPv6 address can't be reached from here
-            (ADDR1_6, ZONE, 'SOA'): OSError(101, 'Network is unreachable'),
+            (ADDR1_6, ZONE, 'SOA'): OSError(errno.ENETUNREACH, 'no route'),
         }
         seen, servers, resolve_mock, logs = self.observe(replies)
         # the system's resolver isn't used at all
@@ -237,8 +242,8 @@ class TestObserve(ObserveTestCase):
                     NS1,
                     ADDR1_6,
                     UNREACHABLE,
-                    error='can\'t be reached from here: [Errno 101] Network '
-                    'is unreachable',
+                    no_route=True,
+                    error=f'can\'t be reached from here: {NO_ROUTE}',
                 ),
             ),
             seen.servers,
@@ -267,8 +272,8 @@ class TestObserve(ObserveTestCase):
         )
         self.assertIn(
             'INFO:DnssecVerify:observe: zone=signed.tests., ns1.signed.tests. '
-            '(fd00::3:1): unreachable, can\'t be reached from here: [Errno '
-            '101] Network is unreachable',
+            '(fd00::3:1): unreachable, can\'t be reached from here: '
+            f'{NO_ROUTE}',
             logs,
         )
 
@@ -360,14 +365,16 @@ class TestObserve(ObserveTestCase):
                 **signed_server(
                     ADDR1,
                     tc=True,
-                    tcp_error=ConnectionRefusedError(111, 'Connection refused'),
+                    tcp_error=ConnectionRefusedError(
+                        errno.ECONNREFUSED, 'refused'
+                    ),
                 ),
             }
         )
         self.assertEqual(NO_ANSWER, seen.servers[0].status)
         self.assertEqual(
             'SOA query: its UDP answer was truncated and retrying over TCP '
-            'failed: [Errno 111] Connection refused',
+            f'failed: [Errno {errno.ECONNREFUSED}] refused',
             seen.servers[0].error,
         )
 
@@ -437,13 +444,16 @@ class TestObserve(ObserveTestCase):
                 {
                     **delegated({NS1: [ADDR1]}),
                     **signed_server(ADDR1),
-                    (ADDR1, ZONE, rdtype): OSError(113, 'No route to host'),
+                    (ADDR1, ZONE, rdtype): OSError(
+                        errno.EHOSTUNREACH, 'no route'
+                    ),
                 }
             )
             (server,) = seen.servers
             self.assertEqual(NO_ANSWER, server.status)
             self.assertEqual(
-                f'{rdtype} query: [Errno 113] No route to host', server.error
+                f'{rdtype} query: [Errno {errno.EHOSTUNREACH}] no route',
+                server.error,
             )
             self.assertIsNotNone(server.soa)
 
@@ -673,6 +683,42 @@ class TestObserve(ObserveTestCase):
         self.assertEqual([ns], seen.delegation.nameservers)
         self.assert_statuses([(ns, TLD, OK)], seen)
 
+    def test_no_route(self):
+        # only what says that there's no route to the address counts
+        for error, expected in (
+            *(
+                (OSError(number, 'nope'), True)
+                for number in (
+                    errno.EADDRNOTAVAIL,
+                    errno.EAFNOSUPPORT,
+                    errno.EHOSTUNREACH,
+                    errno.ENETDOWN,
+                    errno.ENETUNREACH,
+                )
+            ),
+            *(
+                (OSError(number, 'nope'), False)
+                for number in (
+                    errno.EACCES,
+                    errno.ECONNREFUSED,
+                    errno.ETIMEDOUT,
+                )
+            ),
+            (OSError('nope'), False),
+            (dns.exception.Timeout(), False),
+        ):
+            seen, _, _, _ = self.observe(
+                {
+                    **delegated({NS1: [ADDR1, ADDR1_6]}),
+                    **signed_server(ADDR1, ns=(NS1,)),
+                    (ADDR1_6, ZONE, 'SOA'): error,
+                }
+            )
+            self.assertEqual(expected, seen.servers[1].no_route, error)
+            self.assertEqual(
+                'IPv6' if expected else None, seen.unreachable_family
+            )
+
     def test_delegation_failures(self):
         # nothing answers
         seen, _, _, logs = self.observe({})
@@ -887,6 +933,54 @@ class TestBudget(ObserveTestCase):
             self.assertEqual(status, seen.servers[0].status)
             self.assertEqual(f'SOA query: {error}', seen.servers[0].error)
             self.assertEqual(exhausted, seen.budget_exhausted)
+
+
+class TestUnreachableFamily(TestCase):
+    def seen(self, *servers):
+        return ZoneObservation(
+            ZONE,
+            servers=tuple(
+                ServerObservation(
+                    name, address, status, no_route=status == UNREACHABLE
+                )
+                for name, address, status in servers
+            ),
+        )
+
+    def test_set_aside(self):
+        ok = (NS1, ADDR1, OK), (NS2, ADDR2, OK)
+        away1, away2 = (
+            (NS1, 'fd00::1', UNREACHABLE),
+            (NS2, 'fd00::2', UNREACHABLE),
+        )
+        for servers, family, aside in (
+            (ok, None, []),
+            ((*ok, away1, away2), 'IPv6', ['fd00::1', 'fd00::2']),
+            # the second nameserver has no other address, or it didn't answer
+            ((ok[0], away1, away2), 'IPv6', ['fd00::1']),
+            (
+                (ok[0], (NS2, ADDR2, NO_ANSWER), away1, away2),
+                'IPv6',
+                ['fd00::1'],
+            ),
+            # some of that kind can be reached, whether or not they answer
+            ((*ok, away1, (NS2, 'fd00::2', OK)), None, []),
+            ((*ok, away1, (NS2, 'fd00::2', NO_ANSWER)), None, []),
+            # or it isn't known
+            ((*ok, away1, (NS2, 'fd00::2', UNCHECKED)), None, []),
+            # nothing else answered
+            ((away1, away2), None, []),
+            (((NS1, ADDR1, NO_ANSWER), away1), None, []),
+            # the other way around
+            (
+                ((NS1, ADDR1, UNREACHABLE), (NS1, 'fd00::1', OK)),
+                'IPv4',
+                [ADDR1],
+            ),
+        ):
+            seen = self.seen(*servers)
+            self.assertEqual(family, seen.unreachable_family, servers)
+            self.assertEqual(aside, [s.address for s in seen.set_aside])
 
 
 class TestTypes(ObserveTestCase):

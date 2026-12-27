@@ -52,7 +52,12 @@ from oracle import SECURE as ORACLE_SECURE
 from oracle import look
 
 from octodns_dnssec_verify import verdict as verdict_module
-from octodns_dnssec_verify.checks import LEFTOVER, PROBLEM, SHA1_DIGEST
+from octodns_dnssec_verify.checks import (
+    FAMILY_UNREACHABLE,
+    LEFTOVER,
+    PROBLEM,
+    SHA1_DIGEST,
+)
 from octodns_dnssec_verify.lookup import Delegation, NotDelegatedError
 from octodns_dnssec_verify.observe import (
     LAME,
@@ -80,6 +85,7 @@ from octodns_dnssec_verify.validate import (
     UNSUPPORTED_ALGORITHM,
     VALIDATES,
     ServerFacts,
+    ZoneFacts,
     soa_signatures,
 )
 from octodns_dnssec_verify.verdict import (
@@ -385,6 +391,131 @@ class TestVerdict(TestCase):
         found = look_up(server(), parent_ds=(), **shared)
         self.assert_verdict(
             PENDING, (SHARED_DELEGATION,), {'parent-ds', 'delegation'}, found
+        )
+
+    def test_family_unreachable(self):
+        away = {'status': UNREACHABLE, 'no_route': True}
+        first = failed(name=NS1, address='fd00::1', **away)
+        second = failed(address='fd00::2', **away)
+        found = look_up(server(), ns2(), first, second)
+        self.assert_verdict(
+            SECURE,
+            (FAMILY_UNREACHABLE,),
+            {'chain', 'nameservers-answer'},
+            found,
+        )
+        # next to anything else
+        found = look_up(
+            server(),
+            ns2(),
+            first,
+            second,
+            parent_ds=(KSK_DS, SHA1_ALGORITHM_DS),
+        )
+        self.assertEqual(
+            (SECURE, (UNUSABLE_DS, FAMILY_UNREACHABLE)),
+            (found.verdict.status, found.verdict.reasons),
+        )
+        third = failed(name=NS3, address='10.3.0.9')
+        found = look_up(server(), ns2(), first, second, third)
+        self.assertEqual(
+            (UNVERIFIED, (INCOMPLETE, FAMILY_UNREACHABLE)),
+            (found.verdict.status, found.verdict.reasons),
+        )
+        found = look_up(
+            server(), ns2(), first, second, parent_ds=(), candidates=(KSK_DS,)
+        )
+        self.assert_verdict(
+            PENDING,
+            (FAMILY_UNREACHABLE,),
+            {'parent-ds', 'nameservers-answer'},
+            found,
+        )
+        self.assertIsNone(found.verdict.closest)
+        # it's only told next to it
+        self.assertTrue(found.first_ds.go)
+        self.assertEqual((FAMILY_UNREACHABLE,), found.first_ds.notes)
+        self.assertEqual(
+            (), look_up(parent_ds=(), candidates=(KSK_DS,)).first_ds.notes
+        )
+        # whatever the status is
+        not_delegated = NotDelegatedError('nope', PARENT, True)
+        plain = (unsigned(), unsigned(name=NS2, address=ADDR2))
+        both = (server(), ns2())
+        for servers, kwargs, status, reasons in (
+            (both, {'parent_ds': None}, UNVERIFIED, (DS_UNKNOWN,)),
+            (
+                both,
+                {'delegation': None, 'delegation_error': Exception('nope')},
+                UNVERIFIED,
+                (DELEGATION_UNKNOWN,),
+            ),
+            (both, {'parent_ds': (WRONG_SHA256,)}, BROKEN, (FAILS_ON_ALL,)),
+            (
+                (server(), plain[1]),
+                {'parent_ds': (KSK_DS,)},
+                BROKEN,
+                (FAILS_ON_SOME,),
+            ),
+            (
+                both,
+                {'parent_ds': (KSK_DS, WRONG_SHA384)},
+                BROKEN,
+                (STRONGEST_FAILS,),
+            ),
+            (
+                both,
+                {'parent_ds': (SHA1_ALGORITHM_DS,)},
+                INSECURE,
+                (NO_USABLE_DS,),
+            ),
+            (plain, {'parent_ds': ()}, INSECURE, (NO_DS,)),
+            (
+                both,
+                {'delegation': None, 'delegation_error': not_delegated},
+                UNDELEGATED,
+                (DS_WITHOUT_DELEGATION,),
+            ),
+        ):
+            without = look_up(*servers, **kwargs).verdict
+            self.assertEqual(
+                (status, reasons), (without.status, without.reasons)
+            )
+            found = look_up(*servers, first, second, **kwargs).verdict
+            self.assertEqual(
+                (status, (*reasons, FAMILY_UNREACHABLE)),
+                (found.status, found.reasons),
+            )
+            # there's no such check without a delegation, there are no servers
+            # then unless they're made up like here
+            linked = {f.check for f in found.findings}
+            self.assertEqual(
+                status != UNVERIFIED or DS_UNKNOWN in reasons,
+                'nameservers-answer' in linked,
+            )
+            self.assertEqual(
+                {f.check for f in without.findings},
+                linked - {'nameservers-answer'},
+            )
+        # a nameserver without another address
+        found = look_up(server(), first, second)
+        self.assert_verdict(
+            UNVERIFIED,
+            (INCOMPLETE, FAMILY_UNREACHABLE),
+            {'nameservers-answer'},
+            found,
+        )
+        found = look_up(
+            server(), first, second, parent_ds=(), candidates=(KSK_DS,)
+        )
+        self.assertFalse(found.first_ds.go)
+        self.assertEqual(
+            [(NOT_ANSWERED, 'fd00::2')],
+            [
+                (b.reason, b.server.observation.address)
+                for b in found.first_ds.blockers
+                if b.server is not None
+            ],
         )
 
     def test_incomplete(self):
@@ -725,7 +856,22 @@ class TestVerdict(TestCase):
             servers.append(
                 signed_server((*ksks, zsk), ksks, (zsk,), address=f'10.4.0.{i}')
             )
+        # and as many addresses that this host has no route to
+        aside = [
+            failed(
+                UNREACHABLE,
+                name=server_.name,
+                address=f'fd00::{i:x}',
+                no_route=True,
+            )
+            for i, server_ in enumerate(servers)
+        ]
         calls = Counter()
+        set_aside = ZoneFacts.set_aside.fget
+
+        def counted_aside(facts):
+            calls['set_aside'] += 1
+            return set_aside(facts)
 
         def counted(name):
             real = getattr(verdict_module, name)
@@ -743,8 +889,9 @@ class TestVerdict(TestCase):
             counted('_keys_blockers'),
             # comparing them compares all that they have
             patch.object(ServerFacts, '__eq__', side_effect=AssertionError),
+            patch.object(ZoneFacts, 'set_aside', property(counted_aside)),
         ):
-            found = look_up(*servers, parent_ds=())
+            found = look_up(*servers, *aside, parent_ds=())
         self.assertEqual(PENDING, found.verdict.status)
         self.assertIn(KEYS_NOT_SHARED, found.verdict.reasons)
         self.assertEqual(1, calls['_with_keys_of_others'])
@@ -755,6 +902,8 @@ class TestVerdict(TestCase):
         # a few for each pair, and for each candidate and server
         candidates = count * keys
         self.assertLess(calls['signed_by'], 4 * pairs + 4 * candidates * count)
+        # not for each server
+        self.assertLess(calls['set_aside'], 3 * candidates)
 
     def test_pending_closest(self):
         # Many keys sign the DNSKEY records of two servers, none of both, and
@@ -1290,17 +1439,20 @@ class TestAgainstOracle(TestCase):
     def cases(self, servers):
         '''
         The names of two servers, whether signatures by b can be checked here,
-        whether there's a nameserver without known addresses, and whether
-        there's one that only the parent has, which wasn't seen.
+        and what else there is, if anything:
+
+        - missing, a nameserver without known addresses
+        - shared, one that only the parent has, which wasn't seen
+        - aside, IPv6 addresses that this host has no route to
         '''
         for names in combinations_with_replacement(servers, 2):
-            yield names, True, False, False
+            yield names, True, None
             if {'ab-by-b', 'ab'} & {*names}:
-                yield names, False, False, False
+                yield names, False, None
             if len({*names}) == 1:
                 # whatever else there is, one is enough
-                yield names, True, True, False
-                yield names, True, False, True
+                for more in ('missing', 'shared', 'aside'):
+                    yield names, True, more
 
     def test_grid(self):
         cache = {}
@@ -1379,28 +1531,38 @@ class TestAgainstOracle(TestCase):
                 'by-one',
                 KEYS_NOT_SHARED,
                 SHARED_DELEGATION,
+                FAMILY_UNREACHABLE,
             ),
             0,
         )
-        for (names, can_check_b, missing, shared), parent_ds in product(
+        for (names, can_check_b, more), parent_ds in product(
             self.cases(servers), ((), *ds_sets)
         ):
             observed, real = zip(*(servers[name] for name in names))
             real = [server_ for found_ in real for server_ in found_]
             answered = [s for s in observed if s.soa is not None]
             kwargs = {}
-            if missing:
+            if more == 'missing':
                 kwargs['nameserver_errors'] = {NS3: 'it has no addresses'}
                 real.append(servers['5'][0])
-            if shared:
+            elif more == 'shared':
                 kwargs['delegation'] = Delegation(PARENT, [NS1], {}, True)
                 real.append(servers['unsigned'][0])
+            elif more == 'aside':
+                # that verdict doesn't cover it
+                observed += (
+                    failed(
+                        UNREACHABLE,
+                        name=observed[0].name,
+                        address='fd00::1',
+                        no_route=True,
+                    ),
+                )
             # nothing keeps this from being told exactly
             exact = (
                 can_check_b
-                and not missing
-                and not shared
-                and all(s.ns is not None for s in observed)
+                and more in (None, 'aside')
+                and all(s.ns is not None for s in observed[:2])
                 and not {'many', 'many-by-z2'} & {*names}
             )
             with patch('dns.dnssec.validate_rrsig', validate(can_check_b)):
@@ -1420,8 +1582,15 @@ class TestAgainstOracle(TestCase):
                     if verdict.status == PENDING
                 ]
                 goes = any(first.go for first in firsts)
-            case = names, can_check_b, missing, shared, parent_ds
+            case = names, can_check_b, more, parent_ds
             counts[verdict.status] += 1
+            # some addresses were left out, that's never any different otherwise
+            told = {*verdict.reasons} - {FAMILY_UNREACHABLE}
+            left_out = bool(found.facts.set_aside)
+            self.assertEqual(
+                left_out, FAMILY_UNREACHABLE in verdict.reasons, case
+            )
+            counts[FAMILY_UNREACHABLE] += left_out
             for reason in {UNUSABLE_DS, KEYS_NOT_SHARED, SHARED_DELEGATION} & {
                 *verdict.reasons
             }:
@@ -1431,12 +1600,12 @@ class TestAgainstOracle(TestCase):
             # reasons
             secure = parent_ds and all_secure(real, parent_ds)
             if verdict.status == SECURE:
-                self.assertLessEqual({*verdict.reasons}, {UNUSABLE_DS}, case)
+                self.assertLessEqual(told, {UNUSABLE_DS}, case)
                 if any(ds.split()[1] == '5' for ds in parent_ds):
                     # those that accept RSASHA1 aren't covered when they pass
                     # over the DS record that works for the other one's digest
                     # type: they only use the strongest, or that's SHA-1
-                    self.assertEqual((UNUSABLE_DS,), verdict.reasons, case)
+                    self.assertEqual({UNUSABLE_DS}, told, case)
                     sha1 = any(
                         ds.split()[1:3] == ['13', '1'] for ds in parent_ds
                     )
@@ -1457,7 +1626,7 @@ class TestAgainstOracle(TestCase):
                 exact
                 and parent_ds
                 and GOST_DS not in parent_ds
-                and each_secure(observed, parent_ds)
+                and each_secure(observed[:2], parent_ds)
             ):
                 self.assertEqual(
                     not secure, KEYS_NOT_SHARED in verdict.reasons, case
@@ -1489,7 +1658,7 @@ class TestAgainstOracle(TestCase):
                     self.assertTrue(works, (case, candidates))
                     self.assertTrue(all_secure(real, candidates), case)
                     self.assertEqual(
-                        (PENDING, ()), (verdict.status, verdict.reasons), case
+                        (PENDING, set()), (verdict.status, told), case
                     )
                 elif exact and works and not {'soon', 'soon-by-z2'} & {*names}:
                     # the model's resolvers support every algorithm, for ones
@@ -1503,7 +1672,7 @@ class TestAgainstOracle(TestCase):
             # without anything in the way there's a DS record that can be
             # published, and the other way around
             if verdict.status == PENDING:
-                self.assertEqual(goes, not verdict.reasons, case)
+                self.assertEqual(goes, not told, case)
                 # they're about the one that the least is in the way of, among
                 # those for keys that sign something
                 if verdict.closest is not None:

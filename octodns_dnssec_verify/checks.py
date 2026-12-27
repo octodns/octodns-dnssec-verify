@@ -64,6 +64,7 @@ DIFFERENT = 'different'
 DS_WITHOUT_DELEGATION = 'ds-without-delegation'
 EXPIRES_SOON = 'expires-soon'
 FAILS_STRONGEST = 'fails-strongest'
+FAMILY_UNREACHABLE = 'family-unreachable'
 FOUND = 'found'
 LEFTOVER = 'leftover'
 LOOKUP_FAILED = 'lookup-failed'
@@ -542,8 +543,11 @@ def check_nameservers_answer(facts):
     every address: :data:`ALL_ANSWERED`, :data:`NONE_ANSWERED`,
     :data:`SOME_FAILED`, :data:`SOME_UNCHECKED` when none failed but a
     nameserver wasn't fully checked at any address,
-    :data:`ADDRESSES_UNCHECKED` when each one was at another address, or
-    :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
+    :data:`ADDRESSES_UNCHECKED` when each one was at another address,
+    :data:`FAMILY_UNREACHABLE` when that's only for this host having no route to
+    the IPv6 ones, or the IPv4 ones, see
+    :attr:`~octodns_dnssec_verify.observe.ZoneObservation.unreachable_family`,
+    or :data:`NOT_DELEGATED`. The details have the addresses that didn't, with
     their status, and the nameservers that may have others,
     :data:`NAMESERVER_ERROR`.
     '''
@@ -575,8 +579,10 @@ def check_nameservers_answer(facts):
         status, code = WARNING, SOME_FAILED
     elif {detail.name for detail in details} - answered:
         status, code = WARNING, SOME_UNCHECKED
-    elif details:
+    elif len(details) > len(observation.set_aside):
         status, code = INFO, ADDRESSES_UNCHECKED
+    elif details:
+        status, code = INFO, FAMILY_UNREACHABLE
     else:
         status, code = PASSED, ALL_ANSWERED
     return Finding('nameservers-answer', status, code, details)
@@ -668,7 +674,8 @@ def check_chain(facts):
     records, with those, :data:`CANT_TELL`, also when only validators that use
     any digest type are known to validate it, or :data:`NOT_DELEGATED`. The
     details have the servers that aren't known to validate for both kinds,
-    whatever the code is those that didn't answer too, and why, see
+    whatever the code is those that didn't answer too but for the ones that
+    are :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`, and why, see
     :attr:`~octodns_dnssec_verify.validate.ServerFacts.any_digest` and
     ``strongest_digest``, it's the reason of the worst of the two.
     '''
@@ -684,6 +691,7 @@ def check_chain(facts):
             tuple(DsDetail(ds, ds.problem, ds.matches) for ds in facts.ds),
         )
     details = []
+    aside = {id(server) for server in facts.set_aside}
     for server in facts.servers:
         # those with the strongest digest type never do better
         chain = (
@@ -691,7 +699,7 @@ def check_chain(facts):
             if server.any_digest.outcome == FAILS
             else server.strongest_digest
         )
-        if chain.outcome != VALIDATES:
+        if chain.outcome != VALIDATES and id(server) not in aside:
             details.append(ServerDetail(server, chain.reason))
     if facts.any_digest == FAILS:
         status, code = PROBLEM, FAILS

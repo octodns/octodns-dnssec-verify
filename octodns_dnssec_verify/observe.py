@@ -2,6 +2,7 @@
 # Asks a zone's nameservers what they serve, directly
 #
 
+import errno
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from logging import getLogger
@@ -55,6 +56,17 @@ NO_ANSWER = 'no-answer'
 LAME = 'lame'
 #: The zone's time ran out first, this says nothing about the nameserver.
 UNCHECKED = 'unchecked'
+
+# What sending a query gives when this host has no route to an address, e.g. for
+# having no IPv6 or a VPN that blocks it. Unlike a timeout or a refusal that
+# isn't about the server.
+_NO_ROUTE_ERRNOS = {
+    errno.EADDRNOTAVAIL,
+    errno.EAFNOSUPPORT,
+    errno.EHOSTUNREACH,
+    errno.ENETDOWN,
+    errno.ENETUNREACH,
+}
 
 
 class BudgetExhaustedError(dns.exception.DNSException):
@@ -153,6 +165,9 @@ class ServerObservation:
     #: The zone it serves instead, one above this one, when that's why it's
     #: :data:`LAME`.
     ancestor: dns.name.Name | None = None
+    #: Whether it's :data:`UNREACHABLE` because this host has no route to the
+    #: address, going by the error, rather than for something else.
+    no_route: bool = False
     #: Why the status isn't :data:`OK`. May quote DNS answers, escape it
     #: before showing it.
     error: str | None = None
@@ -205,6 +220,45 @@ class ZoneObservation:
         :class:`~octodns_dnssec_verify.lookup.Delegation`.
         '''
         return self.delegation is not None and self.delegation.shared
+
+    @property
+    def unreachable_family(self):
+        '''
+        ``IPv4`` or ``IPv6`` when this host has no route to any of the
+        nameservers' addresses of that kind and some address of the other kind
+        answered every query. None when there's no such family. It says nothing
+        about other addresses, this host may be able to reach those.
+        '''
+        for family, other in (('IPv6', 'IPv4'), ('IPv4', 'IPv6')):
+            servers = [s for s in self.servers if _family(s) == family]
+            if (
+                servers
+                and all(s.no_route for s in servers)
+                and any(
+                    s.status == OK and _family(s) == other for s in self.servers
+                )
+            ):
+                return family
+        return None
+
+    @property
+    def set_aside(self):
+        '''
+        The servers that don't count for whether the zone was fully looked at:
+        those of the :attr:`unreachable_family` whose nameserver answered every
+        query at another address.
+        '''
+        family = self.unreachable_family
+        answered = {s.name for s in self.servers if s.status == OK}
+        return tuple(
+            s
+            for s in self.servers
+            if family == _family(s) and s.name in answered
+        )
+
+
+def _family(server):
+    return 'IPv6' if ':' in server.address else 'IPv4'
 
 
 def _error(e):
@@ -292,6 +346,7 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
     status = OK
     error = None
     ancestor = None
+    no_route = False
     answers = {}
     for rdtype in (dns.rdatatype.SOA, dns.rdatatype.DNSKEY, dns.rdatatype.NS):
         type_text = dns.rdatatype.to_text(rdtype)
@@ -308,6 +363,7 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
                 error = f'{type_text} query: {_error(e)}'
             else:
                 status = UNREACHABLE
+                no_route = e.errno in _NO_ROUTE_ERRNOS
                 error = f'can\'t be reached from here: {_error(e)}'
             break
         except (EOFError, dns.exception.DNSException) as e:
@@ -347,6 +403,7 @@ def _probe(zone_name, ns_name, address, in_parent, budget):
         address=address,
         status=status,
         in_parent=in_parent,
+        no_route=no_route,
         ancestor=ancestor,
         error=error,
         **answers,

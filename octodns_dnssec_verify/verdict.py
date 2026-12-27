@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from .checks import (
     ALL_SIGNED,
     CURRENT,
+    FAMILY_UNREACHABLE,
     LEFTOVER,
     PROBLEM,
     SHA1_DIGEST,
@@ -56,8 +57,13 @@ BROKEN = 'broken'
 UNVERIFIED = 'unverified'
 #: It's signed, the parent has no DS records, so it isn't validated.
 PENDING = 'pending'
-#: Every validator validates it on every nameserver, whatever the reasons are.
+#: Every validator validates it on every nameserver that was found, whatever the
+#: reasons are.
 #: They're taken not to use the algorithms 5 and 7, RSASHA1 (RFC 9905).
+#: Addresses that this host has no route to, when that's all of the zone's IPv6
+#: or IPv4 ones, are left out as long as their nameservers have others that
+#: answered. That's in the reasons then, see
+#: :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`.
 SECURE = 'secure'
 
 # Why, next to the reasons in validate and, for PENDING, the ids of checks.
@@ -130,6 +136,7 @@ _REASON_CHECKS = {
     DELEGATION_UNKNOWN: ('delegation',),
     DS_WITHOUT_DELEGATION: ('delegation',),
     DS_UNKNOWN: ('parent-ds',),
+    FAMILY_UNREACHABLE: ('nameservers-answer',),
     INCOMPLETE: ('nameservers-answer',),
     KEYS_NOT_SHARED: ('dnskey-consistent',),
     NO_DS: ('parent-ds', 'nameservers-signed'),
@@ -155,13 +162,19 @@ class Verdict:
     #: :data:`SECURE`, :data:`PENDING` or
     #: :data:`~octodns_dnssec_verify.validate.INSECURE`.
     status: str
-    #: Why, or what else there is to it.
+    #: Why, or what else there is to it. :data:`SECURE` can only have
+    #: :data:`UNUSABLE_DS` and
+    #: :data:`~octodns_dnssec_verify.checks.FAMILY_UNREACHABLE`. The latter is
+    #: a note that never makes a difference to the status, nor to whether a
+    #: first DS record can be published: some addresses weren't checked, see
+    #: :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`. Without any
+    #: but that, one can be published for a :data:`PENDING` zone.
     reasons: tuple[str, ...] = ()
     #: The findings that have more about it, most severe first.
     findings: tuple[Finding, ...] = ()
     #: For :data:`PENDING`, the DS record that the reasons are about, a SHA-256
     #: one for one of the zone's keys: the one that the least is in the way of.
-    #: They may differ for others. None when there are no reasons, or when no
+    #: They may differ for others. None when nothing is in the way, or when no
     #: key is known to sign the DNSKEY records.
     closest: DsFacts | None = None
 
@@ -192,6 +205,9 @@ class FirstDs:
     candidates: tuple[DsFacts, ...]
     #: What's in the way, everything that is.
     blockers: tuple[Blocker, ...]
+    #: What to know about it that isn't in the way, :data:`FAMILY_UNREACHABLE`
+    #: or nothing.
+    notes: tuple[str, ...] = ()
 
     @property
     def go(self):
@@ -405,6 +421,10 @@ def _unverified_reasons(facts):
     yield from _coverage_reasons(facts, _with_keys_of_others(facts))
 
 
+def _notes(facts):
+    return (FAMILY_UNREACHABLE,) if facts.set_aside else ()
+
+
 def _status(facts):
     if facts.observation.not_delegated is not None:
         return UNDELEGATED, (DS_WITHOUT_DELEGATION,) if facts.ds else ()
@@ -456,10 +476,15 @@ def judge(facts, findings):
         ds, blockers = _closest_ds(facts)
         reasons = _pending_reasons(facts, findings, blockers)
         closest = ds if blockers else None
-    # each of them once, in order
-    reasons = tuple(dict.fromkeys(reasons))
+    # each of them once, in order, and last what makes no difference to any
+    # status
+    notes = _notes(facts)
+    reasons = tuple(dict.fromkeys((*reasons, *notes)))
     if status == BROKEN:
-        found = tuple(f for f in findings if f.status == PROBLEM)
+        ids = {check for note in notes for check in _REASON_CHECKS[note]}
+        found = tuple(
+            f for f in findings if f.status == PROBLEM or f.check in ids
+        )
     else:
         ids = {
             UNDELEGATED: {'delegation', 'parent-ds'},
@@ -569,7 +594,10 @@ def _blockers(trial):
         if problem is not None:
             yield Blocker(problem, ds)
     suitable = _suitable(trial)
+    aside = {id(server) for server in trial.set_aside}
     for server in trial.servers:
+        if id(server) in aside:
+            continue
         if server.signed:
             found = [
                 Blocker(reason, ds, server)
@@ -592,9 +620,12 @@ def first_ds(facts, candidates):
     Whether DS records can be published for a zone whose parent has none. They
     can when the zone would validate with each of them, whatever validators
     use, on every server and with the keys of any other one, every nameserver
-    that the parent has was seen and checked at every address, and the
-    signatures that takes are by the DS records' own algorithms and don't expire
-    soon.
+    that was found was checked at every address, and the signatures that takes
+    are by the DS records' own algorithms and don't expire soon.
+
+    Addresses that this host has no route to are the exception, when that's all
+    of the zone's IPv6 ones, or IPv4 ones, and their nameservers answered at
+    another one. See :attr:`FirstDs.notes`.
 
     :param facts: How validators see the zone now.
     :type facts: ZoneFacts
@@ -620,7 +651,7 @@ def first_ds(facts, candidates):
     )
     if facts.ds is None:
         blockers = (Blocker(DS_UNKNOWN), *blockers)
-    return FirstDs(trial.ds, blockers)
+    return FirstDs(trial.ds, blockers, _notes(facts))
 
 
 def evaluate(observation, parent_ds, now, candidates=None):

@@ -18,7 +18,7 @@
           "code": "fails",
           "title": "Problem",
           "summary": "The chain of trust from the parent zone to the zone is broken on at least one nameserver.",
-          "meaning": "Validating resolvers treat the zone as bogus when they ask a nameserver where that's so.",
+          "meaning": "Validating resolvers treat the zone as bogus when they ask one of the nameservers listed here.",
           "details": [
             "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): no usable key matches a DS record that resolvers use."
           ]
@@ -31,7 +31,7 @@
           "summary": "No DS record in the parent zone works on any nameserver.",
           "meaning": "A DS record has to match a key that the zone's nameservers serve, and that key has to sign the zone's DNSKEY records.",
           "details": [
-            "The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't match any key that's served. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2)."
+            "The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't work on any nameserver. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2)."
           ]
         }
       ],

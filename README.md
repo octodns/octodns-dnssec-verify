@@ -91,12 +91,12 @@ example.net. Broken
   Validating resolvers reject the zone's answers from every nameserver, so the zone doesn't work for people who use those resolvers.
 
 [Problem] The chain of trust from the parent zone to the zone is broken on at least one nameserver.
-  Validating resolvers treat the zone as bogus when they ask a nameserver where that's so.
+  Validating resolvers treat the zone as bogus when they ask one of the nameservers listed here.
   - Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): no usable key matches a DS record that resolvers use.
 
 [Problem] No DS record in the parent zone works on any nameserver.
   A DS record has to match a key that the zone's nameservers serve, and that key has to sign the zone's DNSKEY records.
-  - The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't match any key that's served. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2).
+  - The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't work on any nameserver. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2).
 ...
 ```
 
@@ -203,7 +203,7 @@ The zone's own nameservers are always asked directly.
 ### Limits
 
 - **What secure means**: `Secure` is about the zone's DNSKEY and SOA records at the time of the check. The SOA record stands in for the rest of the zone. The status is for up-to-date resolvers, which don't use algorithms 5 and 7, because those use SHA-1.
-- **Zones on the same nameservers as their parent zone**: When the parent zone's nameservers serve your zone too, they answer for your zone instead of returning the delegation. What the parent zone has for your zone can't be seen, so its status is never `Secure` and a first DS record never gets a go. This is a limit of the check. It's common, and it isn't a sign of a problem. Compare the nameservers at your registrar with the ones in your zone yourself.
+- **Zones on the same nameservers as their parent zone**: When the parent zone's nameservers serve your zone too, they answer for your zone instead of returning the delegation. Which nameservers the parent zone has for your zone can't be seen, so its status is never `Secure` and a first DS record never gets a go. This is a limit of the check. It's common, and it isn't a sign of a problem. Compare the nameservers at your registrar with the ones in your zone yourself.
 - **IPv6 or IPv4 not available**: If your computer has no route to any of the nameservers' IPv6 addresses, those of nameservers that answered every query at an IPv4 address are left out of the result. The same goes for IPv4. The output says so, except with `--brief`. To check those addresses too, run the command on a computer that can reach them. An address that has a route but doesn't answer in time isn't left out, and can leave the zone `Not verified`.
 - **Several DNS providers that sign the same zone**: A first DS record only gets a go when all nameservers serve the same keys. If each provider signs with its own keys only, that never happens. octoDNS doesn't coordinate keys between providers, so you have to set that up yourself. There's also no go while any of the providers isn't ready for a DS record, or its state can't be looked up.
 - **Many nameservers**: All nameservers that the parent zone lists are asked. Ones that only the zone itself lists are asked up to a total of 32.

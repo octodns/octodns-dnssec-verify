@@ -1,7 +1,7 @@
 example.com. Not protected yet
-  The zone is signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.
+  The zone is signed, but the parent zone has no DS record for the zone, so resolvers don't check the signatures.
 
-[Note] The zone is signed, but the parent zone has no DS record for it.
+[Note] The zone is signed, but the parent zone has no DS record for the zone.
   Resolvers only check a zone's signatures when the parent zone has a DS record for it.
 
 [OK] On every nameserver, the zone's own NS records list the same nameservers as the delegation.
@@ -14,7 +14,7 @@ example.com. Not protected yet
 
 [OK] The zone's SOA record has a correct signature on every nameserver.
 
-[OK] The signatures that were checked are valid now on every nameserver.
+[OK] On every nameserver, the signatures that were checked are valid now.
   - Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the DNSKEY records by the key with key tag 57954 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the SOA record by the key with key tag 12829 is valid until 2026-01-31T00:00:00Z.
 
@@ -31,12 +31,12 @@ example.net. Broken
   Validating resolvers reject the zone's answers from every nameserver, so the zone doesn't work for people who use those resolvers.
 
 [Problem] The chain of trust from the parent zone to the zone is broken on at least one nameserver.
-  Validating resolvers treat the zone as bogus when they ask a nameserver where that's so.
+  Validating resolvers treat the zone as bogus when they ask one of the nameservers listed here.
   - Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): no usable key matches a DS record that resolvers use.
 
 [Problem] No DS record in the parent zone works on any nameserver.
   A DS record has to match a key that the zone's nameservers serve, and that key has to sign the zone's DNSKEY records.
-  - The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't match any key that's served. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2).
+  - The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't work on any nameserver. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2).
 
 [OK] The parent zone has 1 DS record for the zone.
   - 12345 13 2 abababababababababababababababababababababababababababababababab
@@ -53,7 +53,7 @@ example.net. Broken
 
 [OK] The zone's SOA record has a correct signature on every nameserver.
 
-[OK] The signatures that were checked are valid now on every nameserver.
+[OK] On every nameserver, the signatures that were checked are valid now.
   - Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the DNSKEY records by the key with key tag 57954 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the SOA record by the key with key tag 12829 is valid until 2026-01-31T00:00:00Z.
 

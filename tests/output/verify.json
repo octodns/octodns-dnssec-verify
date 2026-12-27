@@ -6,7 +6,7 @@
         "status": "pending",
         "reasons": [],
         "title": "Not protected yet",
-        "summary": "The zone is signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.",
+        "summary": "The zone is signed, but the parent zone has no DS record for the zone, so resolvers don't check the signatures.",
         "details": []
       },
       "findings": [
@@ -15,7 +15,7 @@
           "status": "info",
           "code": "zone-signed",
           "title": "Note",
-          "summary": "The zone is signed, but the parent zone has no DS record for it.",
+          "summary": "The zone is signed, but the parent zone has no DS record for the zone.",
           "meaning": "Resolvers only check a zone's signatures when the parent zone has a DS record for it.",
           "details": []
         },
@@ -69,7 +69,7 @@
           "status": "ok",
           "code": "current",
           "title": "OK",
-          "summary": "The signatures that were checked are valid now on every nameserver.",
+          "summary": "On every nameserver, the signatures that were checked are valid now.",
           "meaning": "",
           "details": [
             "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the DNSKEY records by the key with key tag 57954 is valid until 2026-01-31T00:00:00Z.",
@@ -124,7 +124,7 @@
           "code": "fails",
           "title": "Problem",
           "summary": "The chain of trust from the parent zone to the zone is broken on at least one nameserver.",
-          "meaning": "Validating resolvers treat the zone as bogus when they ask a nameserver where that's so.",
+          "meaning": "Validating resolvers treat the zone as bogus when they ask one of the nameservers listed here.",
           "details": [
             "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): no usable key matches a DS record that resolvers use."
           ]
@@ -137,7 +137,7 @@
           "summary": "No DS record in the parent zone works on any nameserver.",
           "meaning": "A DS record has to match a key that the zone's nameservers serve, and that key has to sign the zone's DNSKEY records.",
           "details": [
-            "The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't match any key that's served. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2)."
+            "The DS record 12345 13 2 abababababababababababababababababababababababababababababababab doesn't work on any nameserver. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2)."
           ]
         },
         {
@@ -210,7 +210,7 @@
           "status": "ok",
           "code": "current",
           "title": "OK",
-          "summary": "The signatures that were checked are valid now on every nameserver.",
+          "summary": "On every nameserver, the signatures that were checked are valid now.",
           "meaning": "",
           "details": [
             "Nameservers ns1.example-dns.com. (192.0.2.1) and ns2.example-dns.com. (192.0.2.2): the signature over the DNSKEY records by the key with key tag 57954 is valid until 2026-01-31T00:00:00Z.",

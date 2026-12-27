@@ -297,7 +297,10 @@ class TestCheck(TestCase):
         self.assertIs(False, look_up(unknown).facts.servers[0].signed)
         self.assertIsNone(self.check(look_up(unknown), target(KSK, ZSK)))
         for servers, expected in (
-            ((server(), unknown), 'answered the query for its keys, the keys'),
+            (
+                (server(), unknown),
+                'answered the query for the zone\'s keys, the keys',
+            ),
             ((server(), server()), 'On every nameserver, the keys'),
         ):
             evaluation = add_provider(

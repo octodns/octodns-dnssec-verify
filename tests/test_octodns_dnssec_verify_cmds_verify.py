@@ -172,7 +172,7 @@ class TestOutput(CommandTestCase):
     def assert_output(self, name, *args):
         _, out, err = self.run_main(*args)
         self.assertEqual('', err)
-        if environ.get('UPDATE_GOLDEN'):
+        if environ.get('UPDATE_GOLDEN') == '1':
             (OUTPUT / name).write_text(out)
         self.assertEqual((OUTPUT / name).read_text(), out)
         return out

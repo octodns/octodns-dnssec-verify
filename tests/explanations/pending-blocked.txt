@@ -1,5 +1,5 @@
 signed.tests. Not protected yet
-  At least one nameserver serves the zone signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.
+  At least one nameserver serves the zone signed, but the parent zone has no DS record for the zone, so resolvers don't check the signatures.
   - Not every nameserver was fully checked at every address. It isn't known whether all of them serve the zone the same way.
   - At least one nameserver doesn't serve the zone signed.
 
@@ -11,16 +11,16 @@ signed.tests. Not protected yet
   Resolvers don't check this as long as the parent zone has no DS record that they use, so nothing fails because of it now. This can happen when more than one DNS provider serves the zone and not all of them sign it, or while signing is being turned on or off.
   - Nameserver ns2.signed.tests. (10.3.0.2): there are no DNSKEY records.
 
-[Note] At least one nameserver serves the zone signed, but the parent zone has no DS record for it.
+[Note] At least one nameserver serves the zone signed, but the parent zone has no DS record for the zone.
   Resolvers only check a zone's signatures when the parent zone has a DS record for it.
 
-[OK] On every nameserver that returned NS records, the zone's own NS records list the same nameservers as the delegation.
+[OK] At every address that returned NS records, the zone's own NS records list the same nameservers as the delegation.
 
 [OK] The zone's DNSKEY records have a correct signature on every nameserver that was seen serving the zone signed.
 
 [OK] The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.
 
-[OK] The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.
+[OK] On every nameserver that was seen serving the zone signed, the signatures that were checked are valid now.
   - Nameserver ns1.signed.tests. (10.3.0.1): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameserver ns1.signed.tests. (10.3.0.1): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 
@@ -31,7 +31,7 @@ First DS: no go
   * 64661 13 1 5c3fe0a1ab30e03db738567a4044970de9d89d77
   - Not every nameserver was fully checked at every address. If one of the others doesn't serve the zone signed with the same keys, a DS record can break the zone there.
   - The DS record 64661 13 1 5c3fe0a1ab30e03db738567a4044970de9d89d77 has a SHA-1 digest, which isn't safe any more. Use one with SHA-256 (digest type 2) instead.
-  - Nameserver ns2.signed.tests. (10.3.0.2): a record or signature that a signed zone has is missing. With a DS record, validating resolvers that ask there reject the zone.
+  - Nameserver ns2.signed.tests. (10.3.0.2): the zone isn't fully signed there: a DNSKEY record, the SOA record or one of their signatures is missing. With a DS record, validating resolvers that ask there reject the zone.
   - Nameserver ns2.signed.tests. (10.3.0.3): there aren't enough answers to tell whether a DS record works there.
 
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.

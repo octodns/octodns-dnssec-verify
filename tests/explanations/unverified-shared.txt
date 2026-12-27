@@ -1,5 +1,5 @@
 signed.tests. Not verified
-  Validating resolvers accept the zone from every nameserver that answered enough to tell. Nameservers of the parent zone serve this zone too, so it couldn't be seen whether the parent zone lists others for it. That's a limit of this check, not a sign of a problem.
+  Validating resolvers accept the zone from every nameserver that answered enough to tell. Nameservers of the parent zone serve this zone too, so it couldn't be seen whether the parent zone lists others for the zone. That's a limit of this check, not a sign of a problem.
 
 [Note] Nameservers of the parent zone serve this zone too, so the delegation couldn't be seen.
   They answer with the zone's own NS records instead. That's common when a zone is on the same nameservers as its parent zone, and it isn't a sign of a problem. It limits this check: if the parent zone lists other nameservers for the zone, those weren't checked.
@@ -14,7 +14,7 @@ signed.tests. Not verified
 [OK] The chain of trust from the parent zone to the zone works on every nameserver that answered enough to tell.
 
 [OK] Every DS record in the parent zone matches a key that signs the zone's DNSKEY records.
-  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 works on every nameserver that answered the query for its keys. It matches the key with key tag 64661, which signs the zone's DNSKEY records on nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2).
+  - The DS record 64661 13 2 947d734398f4251b604c90912869b976a74b470846344e5822bec0823cad09a4 works on every nameserver that answered the query for the zone's keys. It matches the key with key tag 64661, which signs the zone's DNSKEY records on nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2).
 
 [OK] Every DS record in the parent zone has a digest type that resolvers support.
 
@@ -22,7 +22,7 @@ signed.tests. Not verified
 
 [OK] The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.
 
-[OK] The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.
+[OK] On every nameserver that was seen serving the zone signed, the signatures that were checked are valid now.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 

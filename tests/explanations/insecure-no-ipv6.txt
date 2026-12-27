@@ -1,10 +1,10 @@
 signed.tests. Not protected
-  The zone isn't signed at any address that was checked, and the parent zone has no DS record for it, so resolvers accept its answers without checking them. That's how a zone without DNSSEC works.
+  The zone isn't signed at any address that was checked, and the parent zone has no DS record for the zone, so resolvers accept its answers without checking them. That's how a zone without DNSSEC is meant to be.
   - The nameservers' IPv6 addresses weren't checked, because this computer can't reach them.
 
 [Note] Every nameserver answered, but some of their addresses can't be reached from this computer.
   They aren't part of the result. To check them as well, use a computer that can reach them.
-  - None of the nameservers' IPv6 addresses can be reached from this computer. It may have no IPv6 connection.
+  - None of the IPv6 addresses that are known for the nameservers can be reached from this computer. It may have no IPv6 connection.
 
 [Note] The zone isn't signed at any address that was checked.
   That's how a zone without DNSSEC is meant to be.
@@ -12,7 +12,7 @@ signed.tests. Not protected
 
 [OK] The parent zone has no DS record for the zone.
 
-[OK] On every nameserver, at every address that was checked, the zone's own NS records list the same nameservers as the delegation.
+[OK] At every address that was checked, the zone's own NS records list the same nameservers as the delegation.
 
 Signature: An RRSIG record. It lets resolvers check that an answer comes from whoever holds the zone's keys and that it wasn't changed on the way. It's valid for a limited time, and your DNS provider renews it.
 Parent zone: The zone one level up from yours. For example, the parent zone of example.com. is com.

@@ -6,9 +6,9 @@ signed.tests. Broken
   - Nameserver ns1.signed.tests. (10.3.0.1): no usable key matches a DS record that resolvers use.
   - Nameserver ns2.signed.tests. (10.3.0.2): there aren't enough answers to tell.
 
-[Problem] No DS record in the parent zone works on any nameserver that answered the query for its keys.
+[Problem] No DS record in the parent zone works on any nameserver that answered the query for the zone's keys.
   A DS record has to match a key that the zone's nameservers serve, and that key has to sign the zone's DNSKEY records.
-  - The DS record 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd doesn't match any key that was seen. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameserver ns1.signed.tests. (10.3.0.1). It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because not all of the keys there were seen.
+  - The DS record 12345 13 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd doesn't work on any nameserver that answered the query for the zone's keys. It's for a key with key tag 12345 and algorithm 13 (ECDSA P-256), which may be an old one, or one at another DNS provider. Its key isn't served by nameserver ns1.signed.tests. (10.3.0.1). It isn't known whether it works on nameserver ns2.signed.tests. (10.3.0.2), because its keys weren't seen.
 
 [Warning] At least one of the zone's nameservers didn't answer as it should.
   Resolvers that get no answer from it have to try another one, which makes the zone slower.
@@ -27,7 +27,7 @@ signed.tests. Broken
 
 [OK] The zone's SOA record has a correct signature on every nameserver that was seen serving the zone signed.
 
-[OK] The signatures that were checked are valid now on every nameserver that was seen serving the zone signed.
+[OK] On every nameserver that was seen serving the zone signed, the signatures that were checked are valid now.
   - Nameserver ns1.signed.tests. (10.3.0.1): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameserver ns1.signed.tests. (10.3.0.1): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 

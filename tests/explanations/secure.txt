@@ -21,7 +21,7 @@ signed.tests. Secure
 
 [OK] The zone's SOA record has a correct signature on every nameserver.
 
-[OK] The signatures that were checked are valid now on every nameserver.
+[OK] On every nameserver, the signatures that were checked are valid now.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the DNSKEY records by the key with key tag 64661 is valid until 2026-01-31T00:00:00Z.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): the signature over the SOA record by the key with key tag 56390 is valid until 2026-01-31T00:00:00Z.
 

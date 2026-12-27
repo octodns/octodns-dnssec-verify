@@ -6,7 +6,7 @@
         "status": "pending",
         "reasons": [],
         "title": "Not protected yet",
-        "summary": "The zone is signed, but the parent zone has no DS record for it, so resolvers don't check the signatures.",
+        "summary": "The zone is signed, but the parent zone has no DS record for the zone, so resolvers don't check the signatures.",
         "details": []
       }
     },

@@ -23,6 +23,7 @@ from .checks import (
     SignatureDetail,
 )
 from .observe import UNCHECKED
+from .provider import ProviderDetail, ProviderKeyDetail
 from .verdict import INCOMPLETE, KEYS_NOT_SHARED
 
 _TERM_RE = re.compile(r'\[\[(\w+)\]\]')
@@ -381,6 +382,32 @@ def _signature_details(writer, details):
         )
 
 
+def _provider_details(writer, details):
+    for detail in details:
+        provider = _untrusted(detail.provider)
+        if detail.error is None:
+            yield writer.write(texts.PROVIDER_NOT_REPORTING, provider=provider)
+        else:
+            yield writer.write(
+                texts.PROVIDER_ERROR,
+                provider=provider,
+                error=_error(detail.error),
+            )
+
+
+def _provider_key_details(writer, details):
+    for (reason, key_tag, _, provider), servers in _grouped(
+        ((d.reason, d.key_tag, d.algorithm, d.provider), d.server.observation)
+        for d in details
+    ):
+        yield writer.on_servers(
+            _lookup(texts.PROVIDER_KEY_REASONS, reason),
+            servers,
+            keys=key_tag,
+            provider=provider and _untrusted(provider),
+        )
+
+
 def _details(writer, finding, facts):
     observation = facts.observation
     if finding.check == 'parent-ds':
@@ -418,6 +445,10 @@ def _details(writer, finding, facts):
         yield from _key_details(writer, finding.details)
     elif kind is SignatureDetail:
         yield from _signature_details(writer, finding.details)
+    elif kind is ProviderDetail:
+        yield from _provider_details(writer, finding.details)
+    elif kind is ProviderKeyDetail:
+        yield from _provider_key_details(writer, finding.details)
     if finding.check == 'nameservers-answer':
         for family in writer.unreachable:
             yield writer.write(texts.NO_ROUTE_TO_FAMILY, family=family)

@@ -1,0 +1,28 @@
+#
+# A provider for the configs of tests, it has what it's given for each zone.
+#
+
+from logging import getLogger
+
+from octodns.provider.base import BaseProvider
+
+
+class DnssecProvider(BaseProvider):
+    SUPPORTS_GEO = False
+    SUPPORTS = {'A'}
+    SUPPORTS_DNSSEC = True
+
+    def __init__(self, id, state=None, keys=None, error=None):
+        self.log = getLogger(f'DnssecProvider[{id}]')
+        super().__init__(id)
+        self.state = state or {}
+        self.keys = keys or {}
+        self.error = error or {}
+
+    def _dnssec_state(self, zone):
+        if zone.name in self.error:
+            raise ValueError(self.error[zone.name])
+        return self.state.get(zone.name, {'signing': zone.name in self.keys})
+
+    def _dnssec_keys(self, zone):
+        return self.keys.get(zone.name, [])

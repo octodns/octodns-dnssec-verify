@@ -66,6 +66,7 @@ from .checks import (
     ZONE_SIGNED,
 )
 from .observe import LAME, NO_ANSWER, UNCHECKED, UNREACHABLE
+from .provider import KEYS_NOT_REPORTED, NOT_REPORTED, NOT_SERVED
 from .validate import (
     BAD_PROTOCOL,
     CHECK_LIMIT,
@@ -668,6 +669,26 @@ FINDINGS = {
         'The [[signatures]] that are correct are valid now.',
         'There are records without a correct one, see the other results.',
     ),
+    ('dnskey-provider', CANT_TELL): (
+        'The served [[dnskeys]] weren\'t compared with the keys that your DNS '
+        'provider has, because those couldn\'t be looked up.',
+        '',
+    ),
+    ('dnskey-provider', DIFFERENT): (
+        'The nameservers and your DNS provider don\'t have the same keys.',
+        'That\'s normal for a short time after signing is turned on or the '
+        'zone\'s keys change. If it lasts, some nameservers may belong to '
+        'another DNS provider or not get updates.',
+    ),
+    ('dnskey-provider', KEYS_NOT_REPORTED): (
+        'The served [[dnskeys]] weren\'t compared with the keys that your DNS '
+        'provider has, because it doesn\'t report them to octoDNS.',
+        'Some providers don\'t. The other checks don\'t need it.',
+    ),
+    ('dnskey-provider', SAME): (
+        'The nameservers serve the keys that your DNS provider reports.',
+        '',
+    ),
     ('dnskey-consistent', DIFFERENT): (
         'The nameservers serve different [[dnskeys]].',
         'That\'s normal for a short time after the zone\'s keys change. If '
@@ -801,6 +822,16 @@ KEY_UNUSED = (
     '{Servers}: resolvers don\'t use the key with [[tag]] {keys} because '
     '{problem}.'
 )
+#: A key that only one side has.
+PROVIDER_KEY_REASONS = {
+    NOT_REPORTED: '{Servers}: the key with [[tag]] {keys} is served, but your '
+    'DNS provider doesn\'t report it.',
+    NOT_SERVED: '{Servers}: the key with [[tag]] {keys} isn\'t served, but '
+    '{provider} reports it.',
+}
+#: A provider, by its name in the config, whose keys aren't known.
+PROVIDER_ERROR = 'Looking up the keys at {provider} failed ({error}).'
+PROVIDER_NOT_REPORTING = '{provider} didn\'t report any keys for the zone.'
 KEYS_SERVED = '{Servers}: keys with [[tag]] {keys}.'
 
 _SIGNATURE = {
@@ -913,8 +944,8 @@ BLOCKERS = {
     KEYS_NOT_SHARED: '{Servers}: the zone\'s [[soa]] has no [[signature]] '
     'that\'s known to be good with the keys on {keys_from}. Resolvers may '
     'keep the keys from there and use them for answers from here.',
-    NO_CANDIDATES: 'There\'s no [[ds]] to publish. Your DNS provider shows it '
-    'once it signs the zone.',
+    NO_CANDIDATES: 'There\'s no [[ds]] to publish yet. Your DNS provider has '
+    'one once it signs the zone and is done with any changes to that.',
     NO_MATCHING_KEY: '{Servers}: no usable key matches {ds}.',
     NOT_ANSWERED: '{Servers}: there aren\'t enough answers to tell whether a '
     '[[ds]] works there.',

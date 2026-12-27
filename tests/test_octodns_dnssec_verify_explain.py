@@ -53,7 +53,7 @@ from test_octodns_dnssec_verify_verdict import (
 
 from octodns_dnssec_verify import checks
 from octodns_dnssec_verify import explain as explain_module
-from octodns_dnssec_verify import observe, texts, validate, verdict
+from octodns_dnssec_verify import observe, provider, texts, validate, verdict
 from octodns_dnssec_verify.explain import (
     Explanation,
     _error,
@@ -245,9 +245,9 @@ def constants(module, *functions):
     return {value for value in values if isinstance(value, str)}
 
 
-def finding_codes():
+def finding_codes(module):
     # each check's codes: what's assigned to code, or passed for it
-    tree = ast.parse(Path(checks.__file__).read_text())
+    tree = ast.parse(Path(module.__file__).read_text())
     ret = set()
     ids = {'_check_signature': ('dnskey-signature', 'soa-signature')}
     for function in tree.body:
@@ -278,7 +278,7 @@ def finding_codes():
                     codes += [node.value.body, node.value.orelse]
         names = {n.id for c in codes for n in ast.walk(c) if hasattr(n, 'id')}
         ret |= {
-            (check, getattr(checks, name))
+            (check, getattr(module, name))
             for check in checks_
             for name in names - {'code'}
         }
@@ -292,7 +292,7 @@ class TestVocabulary(TestCase):
     '''
 
     def test_findings(self):
-        codes = finding_codes()
+        codes = finding_codes(checks) | finding_codes(provider)
         self.assertGreater(len(codes), 50)
         self.assertEqual(codes, set(texts.FINDINGS))
         self.assertEqual(set(checks.STATUSES), set(texts.FINDING_STATUSES))
@@ -459,12 +459,13 @@ class TestVocabulary(TestCase):
             *texts.KEY_PROBLEMS,
             *texts.NAMESERVER_REASONS,
             *texts.SIGNATURE_REASONS,
+            *texts.PROVIDER_KEY_REASONS,
             *texts.BLOCKERS,
             *(r for found in texts.SERVER_REASONS.values() for r in found),
         }
         # a server that's fine isn't told, and an outcome is told by its reason
         known |= {observe.OK, validate.UNKNOWN}
-        for module in (observe, validate, checks, verdict):
+        for module in (observe, validate, checks, verdict, provider):
             for name, value in vars(module).items():
                 if name.isupper() and isinstance(value, str):
                     self.assertIn(value, known, f'{module.__name__}.{name}')

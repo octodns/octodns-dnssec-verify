@@ -55,8 +55,8 @@ UNVERIFIED = 'unverified'
 #: It's signed, the parent has no DS records, so it isn't validated.
 PENDING = 'pending'
 #: Every validator validates it on every nameserver, whatever the reasons are.
-#: Addresses that this host has no way to at all, e.g. IPv6 ones, are left out as
-#: long as their nameservers have others, see
+#: Addresses that this host has no way to at all, e.g. IPv6 ones, are left out
+#: as long as their nameservers have others, see
 #: :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`.
 SECURE = 'secure'
 
@@ -100,8 +100,8 @@ NOT_DELEGATED = 'not-delegated'
 NO_CANDIDATES = 'no-candidates'
 #: A server's SOA record has no valid and current signature by a key with the
 #: DS record's own algorithm (RFC 4035 section 2.2). For PENDING that's so for
-#: any DS record: no algorithm is known to sign the DNSKEY and the SOA records of
-#: every server. With ``no-matching-key`` no key is known to sign the DNSKEY
+#: any DS record: no algorithm is known to sign the DNSKEY and the SOA records
+#: of every server. With ``no-matching-key`` no key is known to sign the DNSKEY
 #: records of every server.
 ALGORITHM_NOT_SIGNED = 'algorithm-not-signed'
 #: A signature the DS record needs expires soon, see

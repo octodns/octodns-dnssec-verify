@@ -74,7 +74,7 @@ from octodns_dnssec_verify.observe import (
 GOLDEN = Path(__file__).parent / 'explanations'
 BOTH = answer('NS', (NS1.to_text(), NS2.to_text()), ())
 NO_ROUTE = '[Errno 101] Network is unreachable'
-OUT_OF_TIME = 'the 30 seconds allowed for the zone ran out'
+OUT_OF_TIME = 'the 60 seconds allowed for the zone ran out'
 OTHER_DS = f'12345 13 2 {"cd" * 32}'
 
 

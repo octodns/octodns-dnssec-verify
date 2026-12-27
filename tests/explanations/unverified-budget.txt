@@ -6,7 +6,7 @@ signed.tests. Not verified
 
 [Not known] None of the zone's nameservers were asked.
   The time for checking the zone ran out first. Try again later.
-  - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): not fully checked (the 30 seconds allowed for the zone ran out).
+  - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): not fully checked (the 60 seconds allowed for the zone ran out).
 
 [Not known] It isn't known whether the chain of trust from the parent zone to the zone works for all resolvers.
   - Nameservers ns1.signed.tests. (10.3.0.1) and ns2.signed.tests. (10.3.0.2): there aren't enough answers to tell.

@@ -166,9 +166,9 @@ class Signature:
     #: When its validity period starts and ends, seconds since the epoch.
     inception: int
     expiration: int
-    #: Whether that period includes the time it's judged at. Never when it's 2^31
-    #: seconds or longer, the expiration doesn't count as after the inception
-    #: then (RFC 4034 section 3.1.5).
+    #: Whether that period includes the time it's judged at. Never when it's
+    #: 2^31 seconds or longer, the expiration doesn't count as after the
+    #: inception then (RFC 4034 section 3.1.5).
     current: bool
     #: The usable keys with its key tag and algorithm that it was checked with,
     #: there can be several, and :data:`VALID`, :data:`INVALID` or

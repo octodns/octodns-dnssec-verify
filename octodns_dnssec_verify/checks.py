@@ -42,8 +42,9 @@ from .validate import (
 SIGNATURE_EXPIRY_WARNING = 3 * 24 * 60 * 60
 
 # The statuses a finding can have.
-#: Validators fail the zone, going by what its nameservers and its parent
-#: answered.
+#: Validators fail the zone, all of them or some, e.g. those that only use DS
+#: records of the strongest digest type, going by what its nameservers and its
+#: parent answered.
 PROBLEM = 'problem'
 WARNING = 'warning'
 #: It couldn't be checked.
@@ -425,8 +426,8 @@ def check_parent_ds_keys(facts):
     - :data:`NONE_WORK`
     - :data:`NONE_USABLE` when validators use none of them
     - :data:`CANT_TELL` when none is known to work and there's no server that
-      they're all known not to work on, or no server answered whether it has
-      keys
+      those of the strongest digest type are all known not to work on, or no
+      server answered whether it has keys
 
     The details have each DS and the reason, its problem when validators don't
     use it, else the best of what it is on each server that answered with its
@@ -682,12 +683,13 @@ def check_chain(facts):
     :data:`~octodns_dnssec_verify.validate.VALIDATES`,
     :data:`~octodns_dnssec_verify.validate.FAILS`,
     :data:`FAILS_STRONGEST` when only validators that use the strongest digest
-    type are known to fail it, a problem as well as there are such ones, :data:`NONE_USABLE` when they use none of the DS
-    records, with those, :data:`CANT_TELL`, also when only validators that use
-    any digest type are known to validate it, or :data:`NOT_DELEGATED`. The
-    details have the servers that aren't known to validate for both kinds,
-    whatever the code is those that didn't answer too but for the ones that
-    are :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`, and why, see
+    type are known to fail it, a problem as well as there are such ones,
+    :data:`NONE_USABLE` when they use none of the DS records, with those,
+    :data:`CANT_TELL`, also when only validators that use any digest type are
+    known to validate it, or :data:`NOT_DELEGATED`. The details have the
+    servers that aren't known to validate for both kinds, whatever the code is
+    those that didn't answer too but for the ones in
+    :attr:`~octodns_dnssec_verify.validate.ZoneFacts.set_aside`, and why, see
     :attr:`~octodns_dnssec_verify.validate.ServerFacts.any_digest` and
     ``strongest_digest``, it's the reason of the worst of the two.
     '''

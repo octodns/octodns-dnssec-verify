@@ -748,9 +748,58 @@ class TestVerdict(TestCase):
                     (shared, z, *own), (shared, *own), (z,), name=name
                 )
             )
-        with patch('octodns_dnssec_verify.verdict.MAX_KEYS', 1):
-            found = look_up(*servers, parent_ds=())
+        found = look_up(*servers, parent_ds=())
         self.assert_verdict(PENDING, (), {'parent-ds'}, found)
+        self.assertIsNone(found.verdict.closest)
+
+    def test_pending_closest(self):
+        # Many keys sign the DNSKEY records of two servers, none of both, and
+        # one those of the third. Only that one has the algorithm of the
+        # signatures over the SOA records, so there's less in its way.
+        by_a, by_b = ([make_key() for _ in range(8)] for _ in range(2))
+        k15, z15 = make_key(15), make_key(15, flags=256)
+        keys = (*by_a, *by_b, k15, z15)
+        servers = [
+            signed_server(keys, signers, (z15,), name=name)
+            for name, signers in ((NS1, by_a), (NS2, by_b), (NS3, (k15,)))
+        ]
+        ds = ds_for(ZONE, k15)
+        found = look_up(*servers, parent_ds=(), candidates=(ds,))
+        self.assert_verdict(
+            PENDING,
+            (NO_MATCHING_KEY,),
+            {'parent-ds', 'dnskey-consistent', 'dnskey-signature'},
+            found,
+        )
+        self.assertEqual(ds, found.verdict.closest.rdata.to_text())
+        self.assertEqual(
+            [DNSKEY_SIGNATURE] * 2, [b.reason for b in found.first_ds.blockers]
+        )
+
+        # it's not the same for others, here one signs the DNSKEY records of
+        # both and not the SOA records
+        k13, k8 = make_key(), make_key(8)
+        found = look_up(
+            signed_server((k13, k8), (k13, k8), (k8,)),
+            signed_server((k13, k8), (k13,), (k8,), name=NS2),
+            parent_ds=(),
+        )
+        self.assertEqual((NO_MATCHING_KEY,), found.verdict.reasons)
+        self.assertEqual(
+            ds_for(ZONE, k8), found.verdict.closest.rdata.to_text()
+        )
+        # without any that signs them there's none
+        found = look_up(
+            server(
+                dnskeys=(KSK_TEXT,),
+                dnskey_rrsigs=(SOA_RRSIG_ZSK.replace("SOA", "DNSKEY"),),
+            ),
+            parent_ds=(),
+        )
+        self.assertEqual(PENDING, found.verdict.status)
+        self.assertTrue(found.verdict.reasons)
+        self.assertIsNone(found.verdict.closest)
+        self.assertIsNone(look_up().verdict.closest)
 
     def test_identifiers(self):
         # there's no text for users, every status and reason is an identifier
@@ -1353,10 +1402,12 @@ class TestAgainstOracle(TestCase):
                     ]
                 )
                 verdict = found.verdict
-                goes = verdict.status == PENDING and any(
-                    verdict_module.first_ds(found.facts, (ds,)).go
+                firsts = [
+                    verdict_module.first_ds(found.facts, (ds,))
                     for ds in own_ds
-                )
+                    if verdict.status == PENDING
+                ]
+                goes = any(first.go for first in firsts)
             case = names, can_check_b, missing, shared, parent_ds
             counts[verdict.status] += 1
             for reason in {UNUSABLE_DS, KEYS_NOT_SHARED, SHARED_DELEGATION} & {
@@ -1441,6 +1492,23 @@ class TestAgainstOracle(TestCase):
             # published, and the other way around
             if verdict.status == PENDING:
                 self.assertEqual(goes, not verdict.reasons, case)
+                # they're about the one that the least is in the way of, among
+                # those for keys that sign something
+                if verdict.closest is not None:
+                    signs = {
+                        ds_for(ZONE, (None, key.rdata))
+                        for _, key in verdict_module._ds_keys(found.facts)
+                    }
+                    count = {
+                        ds: len(first.blockers)
+                        for ds, first in zip(own_ds, firsts)
+                        if ds in signs
+                    }
+                    self.assertEqual(
+                        min(count.values()),
+                        count[verdict.closest.rdata.to_text()],
+                        case,
+                    )
                 counts['by-one'] += goes
         # there's something of everything
         for what, count in counts.items():

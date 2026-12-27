@@ -777,7 +777,8 @@ def check_signature_validity(facts):
     :data:`LEFTOVER` when there are others that aren't next to one that is.
 
     The details have, for each server's DNSKEY and SOA records, the signature
-    that lasts the longest, :data:`CURRENT` or :data:`EXPIRES_SOON`, and those
+    that lasts the longest, :data:`CURRENT` when there's one that doesn't
+    expire soon, else :data:`EXPIRES_SOON`, and those
     that aren't current, :data:`EXPIRED`, :data:`NOT_YET_VALID` or
     :data:`PERIOD_TOO_LONG`.
     '''
@@ -794,10 +795,17 @@ def check_signature_validity(facts):
         ]
         current = signed_by(signatures, keys)
         if current == VALID:
-            best = max(
-                (s for s in valid if s.current), key=lambda s: s.expiration
+            # it only takes one that doesn't expire soon, which isn't always the
+            # one that expires last, that depends on how long they're valid
+            soon, _, best = min(
+                (
+                    (_expires_soon(s, now), -s.expiration, s)
+                    for s in valid
+                    if s.current
+                ),
+                key=lambda found: found[:2],
             )
-            reason = EXPIRES_SOON if _expires_soon(best, now) else CURRENT
+            reason = EXPIRES_SOON if soon else CURRENT
             details.append(SignatureDetail(server, rdtype, best, reason))
             codes.add(reason)
             outside = [s for s in signatures if not s.current]

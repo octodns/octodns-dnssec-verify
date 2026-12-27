@@ -2,7 +2,7 @@
 #
 #
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from importlib.util import find_spec
 from itertools import combinations_with_replacement, product
 from unittest import SkipTest, TestCase
@@ -23,6 +23,7 @@ from helpers import (
     ds_for,
     make_key,
     rrset,
+    sign,
 )
 
 if find_spec('octodns.dnssec') is None:
@@ -973,6 +974,27 @@ class TestSignatures(ChecksTestCase):
                 observed, parent_ds=(ds_for(ZONE, ksk),), now=now
             )
             self.assert_finding(status, code, found['signature-validity'])
+
+    def test_overlapping_periods(self):
+        # the one that expires last does so soon and a shorter one doesn't,
+        # whichever comes first
+        ksk, zsk = make_key(), make_key(flags=256)
+        observed = signed_server((ksk, zsk), (ksk,), ())
+        soa = answer('SOA', (SIGNED_SOA,), ()).rrset
+        long = sign(soa, zsk, NOW - 10 * DAY, NOW + 2 * DAY)
+        short = sign(soa, zsk, NOW - DAY, NOW + DAY)
+        for rrsigs, status, code, expiration in (
+            ((long, short), PASSED, CURRENT, NOW + DAY),
+            ((short, long), PASSED, CURRENT, NOW + DAY),
+            ((long,), WARNING, EXPIRES_SOON, NOW + 2 * DAY),
+        ):
+            found, _ = self.run_checks(
+                replace(observed, soa=answer('SOA', (SIGNED_SOA,), rrsigs)),
+                parent_ds=(ds_for(ZONE, ksk),),
+            )
+            check = found['signature-validity']
+            self.assert_finding(status, code, check, [CURRENT, code])
+            self.assertEqual(expiration, check.details[1].signature.expiration)
 
     def test_leftover(self):
         # one that has expired next to a current one, and next to one that's
